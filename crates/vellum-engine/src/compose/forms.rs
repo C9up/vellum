@@ -535,7 +535,7 @@ impl Composer {
         };
         let failed = |error: lopdf::Error| ComposeError::new("WRITE_FAILED", error.to_string());
         let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key).map_err(|error| {
+        getrandom::fill(&mut key).map_err(|error| {
             ComposeError::new("WRITE_FAILED", format!("cannot draw a key: {error}"))
         })?;
         let rights = encryption.rights;

@@ -410,17 +410,18 @@ signers: {
 }
 ```
 
-**Where this signer's limits are.** It signs with `rsa`, whose modular
-exponentiation is not constant-time — RUSTSEC-2023-0071, which recognises no
-fixed release. Vellum blinds the operation, which is the mitigation the
-advisory itself points to, and that is enough for a key you hold and use on
-work your own application starts.
+**Where this signer's limits are.** It signs with `rsa` 0.10, the first
+release fixed for RUSTSEC-2023-0071 (the Marvin attack, a timing leak in the
+private-key operation): its arithmetic is now constant-time, and Vellum also
+blinds every signature with the operating system's generator. That is enough
+for a key you hold and use on work your own application starts.
 
-It is not enough when the signer is reachable from remote input: an HTTP
-endpoint that signs on request, or a queue a client can feed, hands an
-attacker both the timing and the repetition the attack needs. That deployment
-wants an HSM, a remote signing service, or an audited constant-time backend —
-`Signer` is an interface, so one can be dropped in without touching the rest.
+A software key is still a software key. The `rsa` maintainers keep hardening
+it against timing attacks, and a signer reachable from remote input (an HTTP
+endpoint that signs on request, or a queue a client can feed) hands an
+attacker as many timings as they want. That deployment wants an HSM or a
+remote signing service. `Signer` is an interface, so one can be dropped in
+without touching the rest.
 
 
 It builds a CAdES `SignedData` whose signed attributes carry the content type,
@@ -476,12 +477,11 @@ The signature grows by a few kilobytes, so a document prepared with a tight
 
 ### On the dependencies
 
-The CMS stack sits on the older RustCrypto generation, which costs a second
-copy of `digest` next to the one lopdf uses. The alternative was the matching
-generation, where `cms` and `rsa` are still release candidates — and a release
-candidate in the one path where correctness is legally load-bearing is a worse
-trade than a duplicated hash, which produces identical bytes by definition.
-One line of `Cargo.toml` to revisit when they ship.
+The CMS stack sits on the RustCrypto generation of `rsa` 0.10, the same one
+lopdf uses, so one copy of each hash serves both. `cms` has no stable release
+on that generation yet: Vellum pins the exact release candidate `0.3.0-rc.2`
+and moves to `0.3.0` when it ships. The older generation would have kept
+`rsa` 0.9, which is exposed to RUSTSEC-2023-0071 with no fix in its line.
 
 ## Checking a signature
 

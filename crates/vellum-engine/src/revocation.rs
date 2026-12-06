@@ -168,8 +168,8 @@ impl Revocation {
 pub fn responder_url(certificate: &[u8]) -> Option<String> {
     let certificate = Certificate::from_der(certificate).ok()?;
     let access: AuthorityInfoAccessSyntax = certificate
-        .tbs_certificate
-        .extensions
+        .tbs_certificate()
+        .extensions()
         .as_ref()?
         .iter()
         .find(|extension| extension.extn_id == AuthorityInfoAccessSyntax::OID)
@@ -191,13 +191,13 @@ pub fn responder_url(certificate: &[u8]) -> Option<String> {
 /// Name a certificate the way a responder expects.
 fn cert_id(certificate: &Certificate, issuer: &Certificate) -> Result<CertId, String> {
     let name = issuer
-        .tbs_certificate
-        .subject
+        .tbs_certificate()
+        .subject()
         .to_der()
         .map_err(|error| format!("cannot read the issuer's name: {error}"))?;
     let key = issuer
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .raw_bytes();
 
@@ -210,7 +210,7 @@ fn cert_id(certificate: &Certificate, issuer: &Certificate) -> Result<CertId, St
             .map_err(|error| format!("cannot encode the question: {error}"))?,
         issuer_key_hash: OctetString::new(Sha1::digest(key).as_slice())
             .map_err(|error| format!("cannot encode the question: {error}"))?,
-        serial_number: certificate.tbs_certificate.serial_number.clone(),
+        serial_number: certificate.tbs_certificate().serial_number().clone(),
     })
 }
 
@@ -247,7 +247,7 @@ fn may_answer(candidate: &Certificate, issuer: &Certificate, now: u64) -> bool {
     if candidate == issuer {
         return true;
     }
-    candidate.tbs_certificate.issuer == issuer.tbs_certificate.subject
+    candidate.tbs_certificate().issuer() == issuer.tbs_certificate().subject()
         && signed_by(candidate, issuer).is_ok()
         && valid_at(candidate, now)
         && has_extended_usage(candidate, ID_KP_OCSP_SIGNING)
@@ -264,7 +264,7 @@ fn answered_by(
         return false;
     };
     rsa_verifies(
-        &candidate.tbs_certificate.subject_public_key_info,
+        candidate.tbs_certificate().subject_public_key_info(),
         hash,
         signed,
         signature,
@@ -421,7 +421,7 @@ mod tests {
     use rsa::pkcs1v15::SigningKey;
     use rsa::pkcs8::DecodePrivateKey;
     use rsa::signature::{SignatureEncoding, Signer};
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use sha2::Sha256;
 
     use super::*;
@@ -464,9 +464,9 @@ mod tests {
             // byName, which this does not read.
             responder_id: Any::from_der(
                 &der::asn1::ContextSpecific {
-                    tag_number: der::TagNumber::new(1),
+                    tag_number: der::TagNumber(1),
                     tag_mode: der::TagMode::Explicit,
-                    value: issuer_certificate.tbs_certificate.subject.clone(),
+                    value: issuer_certificate.tbs_certificate().subject().clone(),
                 }
                 .to_der()
                 .expect("a responder id"),
@@ -484,7 +484,7 @@ mod tests {
         };
 
         let signed = data.to_der().expect("encodable");
-        let private = RsaPrivateKey::from_pkcs8_der(key).expect("a key");
+        let private = PrivateKey::from_pkcs8_der(key).expect("a key");
         let signature = SigningKey::<Sha256>::new(private).sign(&signed);
 
         let basic = BasicOcspResponse {
@@ -657,7 +657,7 @@ mod tests {
     }
 
     fn responder_usage(
-        builder: &mut x509_cert::builder::CertificateBuilder<'_, SigningKey<Sha256>>,
+        builder: &mut x509_cert::builder::CertificateBuilder<crate::cms::tests::TestProfile>,
     ) {
         builder
             .add_extension(&x509_cert::ext::pkix::ExtendedKeyUsage(vec![

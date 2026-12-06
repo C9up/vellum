@@ -7,16 +7,6 @@
 
 [advisories]
 ignore = [
-  # RUSTSEC-2023-0071: rsa, the Marvin attack, a timing side channel in the
-  # PRIVATE-key operation. vellum signs with RSA (cms.rs) and blinds, the
-  # mitigation the advisory points to. Blinding reduces the exposure, it does
-  # not close it: a signer reachable from remote input wants an HSM. The
-  # residual risk is written down in README.md, "Where this signer's limits
-  # are".
-  # DROP WHEN an rsa release ships the constant-time rewrite (none exists in
-  # any line today).
-  "RUSTSEC-2023-0071",
-
   # RUSTSEC-2026-0206: `rustybuzz` is unmaintained, no fixed release. It shapes
   # text for krilla 0.8.2 and usvg 0.47, which is how vellum draws a PDF.
   # krilla 0.8.2 is the latest release.

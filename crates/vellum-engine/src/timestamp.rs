@@ -99,7 +99,7 @@ pub fn timestamp_query(cms: &[u8]) -> Result<(Vec<u8>, u64), String> {
     let imprint = Sha256::digest(&signature);
 
     let mut bytes = [0u8; 8];
-    getrandom::getrandom(&mut bytes).map_err(|error| format!("cannot draw a nonce: {error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| format!("cannot draw a nonce: {error}"))?;
     // Cleared so the value always encodes as a positive INTEGER.
     let nonce = u64::from_be_bytes(bytes) >> 1;
 
@@ -190,7 +190,7 @@ fn check(token: &Any, expected_imprint: &[u8], nonce: u64) -> Result<(), String>
     reader.tlv_bytes().map_err(unreadable("content"))?;
     reader.tlv_bytes().map_err(unreadable("content"))?;
     while !reader.is_finished() {
-        if reader.peek_tag().map_err(unreadable("content"))? == der::Tag::Integer {
+        if der::Tag::peek(&reader).map_err(unreadable("content"))? == der::Tag::Integer {
             let echoed: u64 = reader.decode().map_err(unreadable("nonce"))?;
             if echoed != nonce {
                 return Err("the timestamp does not answer this request".to_string());
@@ -331,7 +331,7 @@ pub(crate) fn verify_token(
     .ok_or_else(|| "the token is signed with an algorithm this cannot check".to_string())?;
     let signed_bytes = attributes.to_der().map_err(unreadable)?;
     if !crate::trust::rsa_verifies(
-        &authority.tbs_certificate.subject_public_key_info,
+        authority.tbs_certificate().subject_public_key_info(),
         hash,
         &signed_bytes,
         signer.signature.as_bytes(),
@@ -485,24 +485,23 @@ pub(crate) mod tests {
         };
 
         let signing = rsa::pkcs1v15::SigningKey::<Sha256>::new(
-            <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key).unwrap(),
+            <rsa::PrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key).unwrap(),
         );
         let certificate = x509_cert::Certificate::from_der(certificate).unwrap();
         let sid = cms::signed_data::SignerIdentifier::IssuerAndSerialNumber(
             cms::cert::IssuerAndSerialNumber {
-                issuer: certificate.tbs_certificate.issuer.clone(),
-                serial_number: certificate.tbs_certificate.serial_number.clone(),
+                issuer: certificate.tbs_certificate().issuer().clone(),
+                serial_number: certificate.tbs_certificate().serial_number().clone(),
             },
         );
-        let signer =
-            cms::builder::SignerInfoBuilder::new(&signing, sid, sha256(), &content, None).unwrap();
+        let signer = cms::builder::SignerInfoBuilder::new(sid, sha256(), &content, None).unwrap();
         let mut builder = cms::builder::SignedDataBuilder::new(&content);
         builder.add_digest_algorithm(sha256()).unwrap();
         builder
             .add_certificate(cms::cert::CertificateChoices::Certificate(certificate))
             .unwrap();
         builder
-            .add_signer_info::<rsa::pkcs1v15::SigningKey<Sha256>, rsa::pkcs1v15::Signature>(signer)
+            .add_signer_info::<_, rsa::pkcs1v15::Signature>(signer, &signing)
             .unwrap();
         Any::encode_from(&builder.build().unwrap()).unwrap()
     }

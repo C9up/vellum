@@ -65,12 +65,12 @@ fn kind_of(name: &GeneralName) -> u8 {
 
 /// Every name `certificate` is known by.
 fn names_of(certificate: &Certificate) -> Vec<Named<'_>> {
-    let subject = &certificate.tbs_certificate.subject;
+    let subject = certificate.tbs_certificate().subject();
     let mut names = Vec::new();
-    if !subject.0.is_empty() {
+    if !subject.is_empty() {
         names.push(Named::Directory(subject));
     }
-    for attribute in subject.0.iter().flat_map(|rdn| rdn.0.iter()) {
+    for attribute in subject.iter() {
         if attribute.oid == EMAIL_ADDRESS {
             let address = attribute
                 .value
@@ -146,9 +146,9 @@ fn uri_host(uri: &str) -> Option<&str> {
 /// which the caller refuses.
 fn within(name: &Named<'_>, base: &GeneralName) -> Option<bool> {
     match (name, base) {
-        (Named::Directory(name), GeneralName::DirectoryName(base)) => {
-            Some(name.0.len() >= base.0.len() && name.0[..base.0.len()] == base.0[..])
-        }
+        (Named::Directory(name), GeneralName::DirectoryName(base)) => Some(
+            name.len() >= base.len() && name.iter_rdn().zip(base.iter_rdn()).all(|(a, b)| a == b),
+        ),
         (Named::Dns(host), GeneralName::DnsName(domain)) => {
             Some(within_domain(host, domain.as_str()))
         }
@@ -186,15 +186,16 @@ fn of_kind(subtrees: &GeneralSubtrees, kind: u8) -> impl Iterator<Item = &Genera
 /// Whether `certificate`'s names all fall within what `authority` may
 /// certify. `Err` names the first that does not.
 pub(crate) fn check(authority: &Certificate, certificate: &Certificate) -> Result<(), String> {
-    let Some(constraints) = authority
-        .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|extensions| {
-            extensions.iter().find(|extension| {
-                extension.extn_id == <NameConstraints as const_oid::AssociatedOid>::OID
+    let Some(constraints) =
+        authority
+            .tbs_certificate()
+            .extensions()
+            .as_ref()
+            .and_then(|extensions| {
+                extensions.iter().find(|extension| {
+                    extension.extn_id == <NameConstraints as const_oid::AssociatedOid>::OID
+                })
             })
-        })
     else {
         return Ok(());
     };
@@ -202,7 +203,7 @@ pub(crate) fn check(authority: &Certificate, certificate: &Certificate) -> Resul
         NameConstraints::from_der(constraints.extn_value.as_bytes()).map_err(|_| {
             format!(
                 "the name constraints of {} cannot be read",
-                authority.tbs_certificate.subject
+                authority.tbs_certificate().subject()
             )
         })?;
 
@@ -213,7 +214,8 @@ pub(crate) fn check(authority: &Certificate, certificate: &Certificate) -> Resul
     let refused = |what: &str| {
         Err(format!(
             "{} certified {} outside the names it may certify ({what})",
-            authority.tbs_certificate.subject, certificate.tbs_certificate.subject
+            authority.tbs_certificate().subject(),
+            certificate.tbs_certificate().subject()
         ))
     };
     for name in &names {

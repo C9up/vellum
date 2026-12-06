@@ -405,7 +405,7 @@ fn first_object(bytes: &[u8]) -> Result<&[u8], String> {
 
 /// The subject of a certificate, as a reader would show it.
 fn subject_of(certificate: &Certificate) -> String {
-    certificate.tbs_certificate.subject.to_string()
+    certificate.tbs_certificate().subject().to_string()
 }
 
 /// Verify one signature, reporting rather than refusing: a caller wants to
@@ -621,7 +621,7 @@ fn verify_one(
             )
             .ok_or_else(|| "the signature uses an algorithm this cannot check".to_string())?;
             rsa_verifies(
-                &certificate.tbs_certificate.subject_public_key_info,
+                certificate.tbs_certificate().subject_public_key_info(),
                 hash,
                 &signed_bytes,
                 signer.signature.as_bytes(),
@@ -1488,7 +1488,7 @@ mod tests {
             .collect();
         let attributes = der::asn1::SetOfVec::try_from(kept).unwrap();
         let private =
-            <rsa::RsaPrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key).unwrap();
+            <rsa::PrivateKey as rsa::pkcs8::DecodePrivateKey>::from_pkcs8_der(key).unwrap();
         let signature = rsa::pkcs1v15::SigningKey::<Sha256>::new(private)
             .sign(&attributes.to_der().unwrap())
             .to_vec();
@@ -1584,7 +1584,7 @@ mod tests {
     /// A key small enough to factor.
     fn weak_key() -> Vec<u8> {
         crate::cms::tests::pkcs8(
-            &rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).expect("a key"),
+            &rsa::PrivateKey::new(&mut getrandom::SysRng, 1024).expect("a key"),
         )
     }
 
@@ -1657,9 +1657,7 @@ mod tests {
         name: &str,
         serial: u32,
         path_len: Option<u8>,
-        extend: impl FnOnce(
-            &mut x509_cert::builder::CertificateBuilder<'_, rsa::pkcs1v15::SigningKey<Sha256>>,
-        ),
+        extend: impl FnOnce(&mut x509_cert::builder::CertificateBuilder<crate::cms::tests::TestProfile>),
     ) -> (Vec<u8>, Vec<u8>) {
         let key = crate::cms::tests::pkcs8(&crate::cms::tests::fresh_key());
         let certificate = crate::cms::tests::issued(
@@ -1679,9 +1677,7 @@ mod tests {
         issuer_name: &str,
         subject: &str,
         serial: u32,
-        extend: impl FnOnce(
-            &mut x509_cert::builder::CertificateBuilder<'_, rsa::pkcs1v15::SigningKey<Sha256>>,
-        ),
+        extend: impl FnOnce(&mut x509_cert::builder::CertificateBuilder<crate::cms::tests::TestProfile>),
     ) -> Vec<u8> {
         let (key, _) = key_and_certificate();
         crate::cms::tests::issued_by(
@@ -1760,27 +1756,42 @@ mod tests {
     ) -> Vec<u8> {
         use const_oid::AssociatedOid;
         use rsa::pkcs8::DecodePrivateKey;
-        use rsa::signature::{SignatureEncoding, Signer};
+        use x509_cert::builder::Builder;
         use x509_cert::ext::pkix::KeyUsage;
 
-        let mut certificate = Certificate::from_der(certificate).expect("a certificate");
+        let certificate = Certificate::from_der(certificate).expect("a certificate");
+        let tbs = certificate.tbs_certificate();
         let encoded = KeyUsage(usage.into()).to_der().expect("the usage encodes");
-        for extension in certificate
-            .tbs_certificate
-            .extensions
-            .iter_mut()
+        let extensions = tbs
+            .extensions()
+            .into_iter()
             .flatten()
-            .filter(|extension| extension.extn_id == KeyUsage::OID)
-        {
-            extension.extn_value = der::asn1::OctetString::new(encoded.clone()).expect("bytes");
-        }
+            .map(|extension| {
+                let mut extension = extension.clone();
+                if extension.extn_id == KeyUsage::OID {
+                    extension.extn_value =
+                        der::asn1::OctetString::new(encoded.clone()).expect("bytes");
+                }
+                extension
+            })
+            .collect();
         let signing = rsa::pkcs1v15::SigningKey::<Sha256>::new(
-            rsa::RsaPrivateKey::from_pkcs8_der(issuer_key).expect("a key"),
+            rsa::PrivateKey::from_pkcs8_der(issuer_key).expect("a key"),
         );
-        let signed = signing.sign(&certificate.tbs_certificate.to_der().expect("it encodes"));
-        certificate.signature =
-            der::asn1::BitString::from_bytes(&signed.to_vec()).expect("a signature");
-        certificate.to_der().expect("the certificate encodes")
+        let reissued: Certificate = x509_cert::builder::CertificateBuilder::new(
+            crate::cms::tests::TestProfile::Reissue {
+                issuer: tbs.issuer().clone(),
+                subject: tbs.subject().clone(),
+                extensions,
+            },
+            tbs.serial_number().clone(),
+            *tbs.validity(),
+            tbs.subject_public_key_info().clone(),
+        )
+        .expect("a builder")
+        .build::<_, rsa::pkcs1v15::Signature>(&signing)
+        .expect("a certificate");
+        reissued.to_der().expect("the certificate encodes")
     }
 
     fn problems_mention(report: &SignatureReport, needle: &str) -> bool {

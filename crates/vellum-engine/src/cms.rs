@@ -24,9 +24,8 @@ use der::asn1::{OctetString, SetOfVec, UtcTime};
 use der::{Any, Decode, Encode, Sequence};
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
-use rsa::rand_core::{CryptoRngCore, OsRng};
-use rsa::signature::{Keypair, RandomizedSigner, Signer};
-use rsa::RsaPrivateKey;
+use rsa::rand_core::{CryptoRng, UnwrapErr};
+use rsa::PrivateKey;
 use sha2::{Digest, Sha256};
 use x509_cert::attr::Attribute;
 use x509_cert::serial_number::SerialNumber;
@@ -157,51 +156,6 @@ pub(crate) fn parse_iso(iso: &str) -> Option<u64> {
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// A `Signer` that BLINDS the private-key operation.
-///
-/// `cms` signs through `Signer::try_sign`, and `rsa`'s implementation of that
-/// trait passes no RNG — which is precisely the unblinded modular
-/// exponentiation RUSTSEC-2023-0071 describes: the timing of the private-key
-/// operation leaks information about the key, and here it runs on a digest a
-/// caller can influence and repeat. `RandomizedSigner` takes an RNG and blinds
-/// with it; `cms` 0.2 has no `add_signer_info_with_rng`, so the randomness is
-/// introduced here rather than waited for upstream.
-///
-/// The signature itself is unchanged — PKCS#1 v1.5 is deterministic, and
-/// blinding only masks the timing — so nothing downstream can tell, which is
-/// exactly why this is easy to lose again. The test counts the bytes drawn.
-struct BlindedSigningKey<R: CryptoRngCore + Clone> {
-    key: SigningKey<Sha256>,
-    rng: R,
-}
-
-impl<R: CryptoRngCore + Clone> Signer<rsa::pkcs1v15::Signature> for BlindedSigningKey<R> {
-    fn try_sign(&self, message: &[u8]) -> Result<rsa::pkcs1v15::Signature, rsa::signature::Error> {
-        // Cloned because `Signer` hands out `&self`. `OsRng` is a zero-sized
-        // handle on the operating system's generator, so this copies nothing.
-        let mut rng = self.rng.clone();
-        self.key.try_sign_with_rng(&mut rng, message)
-    }
-}
-
-impl<R: CryptoRngCore + Clone> Keypair for BlindedSigningKey<R> {
-    type VerifyingKey = <SigningKey<Sha256> as Keypair>::VerifyingKey;
-
-    fn verifying_key(&self) -> Self::VerifyingKey {
-        self.key.verifying_key()
-    }
-}
-
-impl<R: CryptoRngCore + Clone> x509_cert::spki::DynSignatureAlgorithmIdentifier
-    for BlindedSigningKey<R>
-{
-    fn signature_algorithm_identifier(
-        &self,
-    ) -> x509_cert::spki::Result<x509_cert::spki::AlgorithmIdentifierOwned> {
-        self.key.signature_algorithm_identifier()
-    }
-}
-
 /// Turn a digest into the CMS `SignedData` that goes into the document.
 ///
 /// `certificates` is the signer's certificate first, then any chain. The key
@@ -213,33 +167,48 @@ pub fn sign_cms(
     certificates: &[Vec<u8>],
     signed_at: &str,
 ) -> Result<Vec<u8>, String> {
-    sign_cms_with_rng(digest, key, certificates, signed_at, OsRng)
+    // `UnwrapErr` because cms takes an infallible generator. The operating
+    // system's generator only fails when the platform has none at all, and
+    // signing without one is not an option.
+    sign_cms_with_rng(
+        digest,
+        key,
+        certificates,
+        signed_at,
+        &mut UnwrapErr(getrandom::SysRng),
+    )
 }
 
 /// {@link sign_cms} with the generator named, so a test can watch it being used.
-pub(crate) fn sign_cms_with_rng<R: CryptoRngCore + Clone>(
+///
+/// The generator BLINDS the private-key operation. Without one the timing of
+/// that operation leaks information about the key (RUSTSEC-2023-0071), and
+/// here it runs on a digest a caller can influence and repeat. rsa 0.10 also
+/// blinds a plain `Signer` call, but only through its `getrandom` feature:
+/// passing the generator here keeps the blinding whatever features end up
+/// enabled. The signature itself is unchanged, since PKCS#1 v1.5 is
+/// deterministic, so nothing downstream can tell when it is lost. The test
+/// counts the bytes drawn.
+pub(crate) fn sign_cms_with_rng<R: CryptoRng + ?Sized>(
     digest: &[u8],
     key: &[u8],
     certificates: &[Vec<u8>],
     signed_at: &str,
-    rng: R,
+    rng: &mut R,
 ) -> Result<Vec<u8>, String> {
     let Some((signer_der, chain)) = certificates.split_first() else {
         return Err("signing needs at least the signer's certificate".to_string());
     };
 
-    let private_key = RsaPrivateKey::from_pkcs8_der(key)
+    let private_key = PrivateKey::from_pkcs8_der(key)
         .map_err(|error| format!("cannot read the private key: {error}"))?;
-    let signing_key = BlindedSigningKey {
-        key: SigningKey::<Sha256>::new(private_key),
-        rng,
-    };
+    let signing_key = SigningKey::<Sha256>::new(private_key);
 
     let signer = Certificate::from_der(signer_der)
         .map_err(|error| format!("cannot read the signer's certificate: {error}"))?;
-    let serial: SerialNumber = signer.tbs_certificate.serial_number.clone();
+    let serial: SerialNumber = signer.tbs_certificate().serial_number().clone();
     let sid = SignerIdentifier::IssuerAndSerialNumber(cms::cert::IssuerAndSerialNumber {
-        issuer: signer.tbs_certificate.issuer.clone(),
+        issuer: signer.tbs_certificate().issuer().clone(),
         serial_number: serial,
     });
 
@@ -249,14 +218,8 @@ pub(crate) fn sign_cms_with_rng<R: CryptoRngCore + Clone>(
         econtent: None,
     };
 
-    let mut signer_info = SignerInfoBuilder::new(
-        &signing_key,
-        sid,
-        algorithm(SHA_256),
-        &content,
-        Some(digest),
-    )
-    .map_err(|error| format!("cannot start the signature: {error}"))?;
+    let mut signer_info = SignerInfoBuilder::new(sid, algorithm(SHA_256), &content, Some(digest))
+        .map_err(|error| format!("cannot start the signature: {error}"))?;
     signer_info
         .add_signed_attribute(signing_time(signed_at)?)
         .map_err(|error| format!("cannot add the signing time: {error}"))?;
@@ -279,7 +242,7 @@ pub(crate) fn sign_cms_with_rng<R: CryptoRngCore + Clone>(
             .map_err(|error| format!("cannot carry a chain certificate: {error}"))?;
     }
     builder
-        .add_signer_info::<BlindedSigningKey<R>, rsa::pkcs1v15::Signature>(signer_info)
+        .add_signer_info_with_rng::<_, rsa::pkcs1v15::Signature, _>(signer_info, &signing_key, rng)
         .map_err(|error| format!("cannot sign: {error}"))?;
 
     let signed: ContentInfo = builder
@@ -296,17 +259,103 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use der::asn1::BitString;
+    use getrandom::SysRng;
     use rsa::pkcs8::EncodePrivateKey;
     use rsa::signature::Verifier;
-    use x509_cert::builder::{Builder, CertificateBuilder, Profile};
+    use x509_cert::builder::profile::BuilderProfile;
+    use x509_cert::builder::{Builder, CertificateBuilder};
+    use x509_cert::certificate::TbsCertificate;
+    use x509_cert::ext::pkix::{
+        AuthorityKeyIdentifier, BasicConstraints, KeyUsage, KeyUsages, SubjectKeyIdentifier,
+    };
+    use x509_cert::ext::{Extension, ToExtension};
     use x509_cert::name::Name;
-    use x509_cert::spki::SubjectPublicKeyInfoOwned;
+    use x509_cert::spki::{SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
     use x509_cert::time::Validity;
 
     use super::*;
 
+    /// The certificates the tests issue, each with the extensions its role
+    /// carries. x509-cert ships CA/B Forum TLS and DevID profiles only, and
+    /// neither makes a certificate that signs documents.
+    pub(crate) enum TestProfile {
+        /// A self-signed authority.
+        Root { subject: Name },
+        /// An authority under another, limited to `path_len` levels below it.
+        Authority {
+            issuer: Name,
+            subject: Name,
+            path_len: Option<u8>,
+        },
+        /// A certificate that signs documents.
+        Leaf { issuer: Name, subject: Name },
+        /// An existing certificate issued again, carrying exactly `extensions`.
+        Reissue {
+            issuer: Name,
+            subject: Name,
+            extensions: Vec<Extension>,
+        },
+    }
+
+    impl BuilderProfile for TestProfile {
+        fn get_issuer(&self, subject: &Name) -> Name {
+            match self {
+                Self::Root { .. } => subject.clone(),
+                Self::Authority { issuer, .. }
+                | Self::Leaf { issuer, .. }
+                | Self::Reissue { issuer, .. } => issuer.clone(),
+            }
+        }
+
+        fn get_subject(&self) -> Name {
+            match self {
+                Self::Root { subject }
+                | Self::Authority { subject, .. }
+                | Self::Leaf { subject, .. }
+                | Self::Reissue { subject, .. } => subject.clone(),
+            }
+        }
+
+        fn build_extensions(
+            &self,
+            spk: SubjectPublicKeyInfoRef<'_>,
+            issuer_spk: SubjectPublicKeyInfoRef<'_>,
+            tbs: &TbsCertificate,
+        ) -> x509_cert::builder::Result<Vec<Extension>> {
+            if let Self::Reissue { extensions, .. } = self {
+                return Ok(extensions.clone());
+            }
+            let subject = tbs.subject();
+            let mut extensions = Vec::new();
+            let identifier = SubjectKeyIdentifier::try_from(spk)?;
+            extensions.push((&identifier).to_extension(subject, &extensions)?);
+            if !matches!(self, Self::Root { .. }) {
+                let authority = AuthorityKeyIdentifier::try_from(issuer_spk)?;
+                extensions.push((&authority).to_extension(subject, &extensions)?);
+            }
+            let (ca, path_len_constraint, usage) = match self {
+                Self::Root { .. } => (true, None, KeyUsages::KeyCertSign | KeyUsages::CRLSign),
+                Self::Authority { path_len, .. } => {
+                    (true, *path_len, KeyUsages::KeyCertSign | KeyUsages::CRLSign)
+                }
+                Self::Leaf { .. } | Self::Reissue { .. } => (
+                    false,
+                    None,
+                    KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+                ),
+            };
+            let constraints = BasicConstraints {
+                ca,
+                path_len_constraint,
+            };
+            extensions.push((&constraints).to_extension(subject, &extensions)?);
+            extensions.push((&KeyUsage(usage)).to_extension(subject, &extensions)?);
+            Ok(extensions)
+        }
+    }
+
     /// The public key of a private one, in the shape a certificate carries.
-    fn spki(private_key: &RsaPrivateKey) -> SubjectPublicKeyInfoOwned {
+    fn spki(private_key: &PrivateKey) -> SubjectPublicKeyInfoOwned {
         let public = rsa::pkcs1::EncodeRsaPublicKey::to_pkcs1_der(&private_key.to_public_key())
             .expect("a public key");
         SubjectPublicKeyInfoOwned {
@@ -327,10 +376,10 @@ pub(crate) mod tests {
                     .expect("a date"),
             )
         };
-        Validity {
-            not_before: at(1_577_836_800), // 2020-01-01
-            not_after: at(2_051_222_400),  // 2035-01-01
-        }
+        Validity::new(
+            at(1_577_836_800), // 2020-01-01
+            at(2_051_222_400), // 2035-01-01
+        )
     }
 
     /// A throwaway authority and a signing certificate under it.
@@ -354,36 +403,33 @@ pub(crate) mod tests {
 
         CHAIN
             .get_or_init(|| {
-                let mut rng = rsa::rand_core::OsRng;
-                let authority_key = RsaPrivateKey::new(&mut rng, 2048).expect("a key");
+                let mut rng = SysRng;
+                let authority_key = PrivateKey::new(&mut rng, 2048).expect("a key");
                 let authority_signing = SigningKey::<Sha256>::new(authority_key.clone());
                 let authority_name =
                     Name::from_str("CN=Vellum Test Authority,O=Vellum").expect("a name");
 
                 let authority: Certificate = CertificateBuilder::new(
-                    Profile::Root,
+                    TestProfile::Root {
+                        subject: authority_name.clone(),
+                    },
                     SerialNumber::from(1u32),
                     validity(),
-                    authority_name.clone(),
                     spki(&authority_key),
-                    &authority_signing,
                 )
                 .expect("a builder")
-                .build()
+                .build::<_, rsa::pkcs1v15::Signature>(&authority_signing)
                 .expect("a certificate");
 
-                let signing_key = RsaPrivateKey::new(&mut rng, 2048).expect("a key");
+                let signing_key = PrivateKey::new(&mut rng, 2048).expect("a key");
                 let mut builder = CertificateBuilder::new(
-                    Profile::Leaf {
+                    TestProfile::Leaf {
                         issuer: authority_name,
-                        enable_key_agreement: false,
-                        enable_key_encipherment: false,
+                        subject: Name::from_str("CN=Vellum Test Signer,O=Vellum").expect("a name"),
                     },
                     SerialNumber::from(2u32),
                     validity(),
-                    Name::from_str("CN=Vellum Test Signer,O=Vellum").expect("a name"),
                     spki(&signing_key),
-                    &authority_signing,
                 )
                 .expect("a builder");
                 // A responder to ask about it, so the revocation path has a
@@ -402,7 +448,9 @@ pub(crate) mod tests {
                         },
                     ]))
                     .expect("the extension is added");
-                let signer: Certificate = builder.build().expect("a certificate");
+                let signer: Certificate = builder
+                    .build::<_, rsa::pkcs1v15::Signature>(&authority_signing)
+                    .expect("a certificate");
 
                 AUTHORITY_KEY
                     .set(
@@ -434,18 +482,18 @@ pub(crate) mod tests {
 
         OTHER
             .get_or_init(|| {
-                let mut rng = rsa::rand_core::OsRng;
-                let key = RsaPrivateKey::new(&mut rng, 2048).expect("a key");
+                let mut rng = SysRng;
+                let key = PrivateKey::new(&mut rng, 2048).expect("a key");
                 let certificate: Certificate = CertificateBuilder::new(
-                    Profile::Root,
+                    TestProfile::Root {
+                        subject: Name::from_str("CN=Somebody Else,O=Elsewhere").expect("a name"),
+                    },
                     SerialNumber::from(9u32),
                     validity(),
-                    Name::from_str("CN=Somebody Else,O=Elsewhere").expect("a name"),
                     spki(&key),
-                    &SigningKey::<Sha256>::new(key.clone()),
                 )
                 .expect("a builder")
-                .build()
+                .build::<_, rsa::pkcs1v15::Signature>(&SigningKey::<Sha256>::new(key.clone()))
                 .expect("a certificate");
                 certificate.to_der().expect("the certificate encodes")
             })
@@ -453,16 +501,16 @@ pub(crate) mod tests {
     }
 
     /// A fresh 2048-bit key, PKCS#8 DER.
-    pub(crate) fn fresh_key() -> RsaPrivateKey {
-        RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).expect("a key")
+    pub(crate) fn fresh_key() -> PrivateKey {
+        PrivateKey::new(&mut SysRng, 2048).expect("a key")
     }
 
     /// The public half of a PKCS#8 key, as a certificate carries it.
     pub(crate) fn spki_of(key: &[u8]) -> SubjectPublicKeyInfoOwned {
-        spki(&RsaPrivateKey::from_pkcs8_der(key).expect("a key"))
+        spki(&PrivateKey::from_pkcs8_der(key).expect("a key"))
     }
 
-    pub(crate) fn pkcs8(key: &RsaPrivateKey) -> Vec<u8> {
+    pub(crate) fn pkcs8(key: &PrivateKey) -> Vec<u8> {
         key.to_pkcs8_der()
             .expect("the key encodes")
             .as_bytes()
@@ -477,10 +525,7 @@ pub(crate) mod tests {
                     .expect("a date"),
             )
         };
-        Validity {
-            not_before: at(from),
-            not_after: at(until),
-        }
+        Validity::new(at(from), at(until))
     }
 
     /// A certificate the test authority issues: a leaf, or with `ca` set an
@@ -492,7 +537,7 @@ pub(crate) mod tests {
         public: SubjectPublicKeyInfoOwned,
         validity: Validity,
         ca: Option<Option<u8>>,
-        extend: impl FnOnce(&mut CertificateBuilder<'_, SigningKey<Sha256>>),
+        extend: impl FnOnce(&mut CertificateBuilder<TestProfile>),
     ) -> Vec<u8> {
         issued_by(
             &authority_key(),
@@ -516,33 +561,27 @@ pub(crate) mod tests {
         public: SubjectPublicKeyInfoOwned,
         validity: Validity,
         ca: Option<Option<u8>>,
-        extend: impl FnOnce(&mut CertificateBuilder<'_, SigningKey<Sha256>>),
+        extend: impl FnOnce(&mut CertificateBuilder<TestProfile>),
     ) -> Vec<u8> {
         let signing =
-            SigningKey::<Sha256>::new(RsaPrivateKey::from_pkcs8_der(issuer_key).expect("a key"));
+            SigningKey::<Sha256>::new(PrivateKey::from_pkcs8_der(issuer_key).expect("a key"));
         let issuer = Name::from_str(issuer_name).expect("a name");
+        let subject = Name::from_str(subject).expect("a name");
         let profile = match ca {
-            Some(path_len_constraint) => Profile::SubCA {
+            Some(path_len) => TestProfile::Authority {
                 issuer,
-                path_len_constraint,
+                subject,
+                path_len,
             },
-            None => Profile::Leaf {
-                issuer,
-                enable_key_agreement: false,
-                enable_key_encipherment: false,
-            },
+            None => TestProfile::Leaf { issuer, subject },
         };
-        let mut builder = CertificateBuilder::new(
-            profile,
-            SerialNumber::from(serial),
-            validity,
-            Name::from_str(subject).expect("a name"),
-            public,
-            &signing,
-        )
-        .expect("a builder");
+        let mut builder =
+            CertificateBuilder::new(profile, SerialNumber::from(serial), validity, public)
+                .expect("a builder");
         extend(&mut builder);
-        let certificate: Certificate = builder.build().expect("a certificate");
+        let certificate: Certificate = builder
+            .build::<_, rsa::pkcs1v15::Signature>(&signing)
+            .expect("a certificate");
         certificate.to_der().expect("the certificate encodes")
     }
 
@@ -580,19 +619,16 @@ pub(crate) mod tests {
         let key = fresh_key();
         let certificate: Certificate = CertificateBuilder::new(
             // Self-issued, and allowed to sign documents.
-            Profile::Leaf {
-                issuer: authority.tbs_certificate.subject.clone(),
-                enable_key_agreement: false,
-                enable_key_encipherment: false,
+            TestProfile::Leaf {
+                issuer: authority.tbs_certificate().subject().clone(),
+                subject: authority.tbs_certificate().subject().clone(),
             },
-            authority.tbs_certificate.serial_number.clone(),
+            authority.tbs_certificate().serial_number().clone(),
             validity(),
-            authority.tbs_certificate.subject.clone(),
             spki(&key),
-            &SigningKey::<Sha256>::new(key.clone()),
         )
         .expect("a builder")
-        .build()
+        .build::<_, rsa::pkcs1v15::Signature>(&SigningKey::<Sha256>::new(key.clone()))
         .expect("a certificate");
         (
             pkcs8(&key),
@@ -620,70 +656,59 @@ pub(crate) mod tests {
     }
 
     /// A generator that counts what is drawn from it, delegating to a real one.
-    ///
-    /// Cloneable and SHARED: `Signer::try_sign` gets `&self`, so the signer
-    /// clones its generator — the count has to survive that.
-    #[derive(Clone)]
     struct CountingRng {
-        draws: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        inner: rsa::rand_core::OsRng,
+        draws: usize,
+        inner: UnwrapErr<SysRng>,
     }
 
-    impl rsa::rand_core::RngCore for CountingRng {
-        fn next_u32(&mut self) -> u32 {
-            self.draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            rsa::rand_core::RngCore::next_u32(&mut self.inner)
+    impl rsa::rand_core::TryRng for CountingRng {
+        type Error = std::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            self.draws += 1;
+            self.inner.try_next_u32()
         }
-        fn next_u64(&mut self) -> u64 {
-            self.draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            rsa::rand_core::RngCore::next_u64(&mut self.inner)
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            self.draws += 1;
+            self.inner.try_next_u64()
         }
-        fn fill_bytes(&mut self, dest: &mut [u8]) {
-            self.draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            rsa::rand_core::RngCore::fill_bytes(&mut self.inner, dest);
-        }
-        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
-            self.draws
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            rsa::rand_core::RngCore::try_fill_bytes(&mut self.inner, dest)
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            self.draws += 1;
+            self.inner.try_fill_bytes(dest)
         }
     }
 
-    impl rsa::rand_core::CryptoRng for CountingRng {}
+    impl rsa::rand_core::TryCryptoRng for CountingRng {}
 
     /// The private-key operation must be BLINDED.
     ///
-    /// RUSTSEC-2023-0071: `rsa`'s modular exponentiation is not constant-time,
-    /// and the timing of a private-key operation leaks information about the
-    /// key — here on a digest a caller can influence and repeat. Blinding is
-    /// what masks it, and `rsa` only blinds when it is handed a generator;
-    /// `Signer::try_sign`, which `cms` calls, hands it none.
+    /// RUSTSEC-2023-0071: the timing of an unblinded private-key operation
+    /// leaks information about the key, here on a digest a caller can
+    /// influence and repeat. `rsa` blinds only with a generator, and a plain
+    /// `Signer` call gets one only through rsa's `getrandom` feature.
     ///
     /// Nothing about the OUTPUT says whether it happened: PKCS#1 v1.5 is
     /// deterministic and blinding cancels out. The only honest witness is that
     /// randomness was actually drawn.
     #[test]
     fn the_private_key_operation_is_blinded() {
-        let draws = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (key, certificate) = key_and_certificate();
+        let mut rng = CountingRng {
+            draws: 0,
+            inner: UnwrapErr(SysRng),
+        };
 
         let cms = sign_cms_with_rng(
             &[0x42; 32],
             &key,
             std::slice::from_ref(&certificate),
             "2026-09-04T14:30:00Z",
-            CountingRng {
-                draws: std::sync::Arc::clone(&draws),
-                inner: rsa::rand_core::OsRng,
-            },
+            &mut rng,
         )
         .expect("signing should succeed");
 
         assert!(
-            draws.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            rng.draws > 0,
             "the signature was produced without drawing any randomness, so the \
              private-key operation was not blinded"
         );
@@ -714,11 +739,11 @@ pub(crate) mod tests {
 
         let certificate = Certificate::from_der(&certificate).expect("the certificate");
         let spki = certificate
-            .tbs_certificate
-            .subject_public_key_info
+            .tbs_certificate()
+            .subject_public_key_info()
             .to_der()
             .expect("the public key encodes");
-        let public_key = rsa::RsaPublicKey::try_from(
+        let public_key = rsa::PublicKey::try_from(
             rsa::pkcs8::SubjectPublicKeyInfoRef::from_der(&spki).expect("a public key"),
         )
         .expect("an RSA key");

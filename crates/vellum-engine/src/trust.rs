@@ -207,7 +207,7 @@ impl Hash {
 /// The smallest RSA modulus a signature is believed from. Below it a key can
 /// be factored by somebody determined, and whoever did can sign as its
 /// holder (NIST SP 800-131A has disallowed less since 2013).
-pub(crate) const MIN_RSA_BITS: usize = 2048;
+pub(crate) const MIN_RSA_BITS: u32 = 2048;
 
 /// Whether an RSA PKCS#1 v1.5 `signature` over `message` was made by the key
 /// in `key`.
@@ -225,9 +225,9 @@ pub(crate) fn rsa_verifies(
         .map_err(|error| format!("cannot read a key: {error}"))?;
     let key = rsa::pkcs8::SubjectPublicKeyInfoRef::from_der(&spki)
         .ok()
-        .and_then(|info| rsa::RsaPublicKey::try_from(info).ok())
+        .and_then(|info| rsa::PublicKey::try_from(info).ok())
         .ok_or_else(|| "a key is not RSA, which this cannot check with".to_string())?;
-    let bits = rsa::traits::PublicKeyParts::n(&key).bits();
+    let bits = rsa::traits::PublicKeyParts::n(&key).bit_width();
     if bits < MIN_RSA_BITS {
         return Err(format!(
             "a key of {bits} bits is too weak to be believed: at least {MIN_RSA_BITS} are required"
@@ -259,21 +259,21 @@ pub(crate) fn rsa_verifies(
 /// Verify that `child` was signed by `issuer`.
 pub(crate) fn signed_by(child: &Certificate, issuer: &Certificate) -> Result<(), String> {
     let tbs = child
-        .tbs_certificate
+        .tbs_certificate()
         .to_der()
         .map_err(|error| format!("cannot re-encode a certificate: {error}"))?;
     let signature = child
-        .signature
+        .signature()
         .as_bytes()
         .ok_or_else(|| "a certificate's signature is malformed".to_string())?;
-    let algorithm = child.signature_algorithm.oid;
+    let algorithm = child.signature_algorithm().oid;
     let Some(hash) = Hash::of_signature(&algorithm, None) else {
         return Err(format!(
             "a certificate is signed with {algorithm}, which this cannot check"
         ));
     };
     match rsa_verifies(
-        &issuer.tbs_certificate.subject_public_key_info,
+        issuer.tbs_certificate().subject_public_key_info(),
         hash,
         &tbs,
         signature,
@@ -288,14 +288,14 @@ pub(crate) fn signed_by(child: &Certificate, issuer: &Certificate) -> Result<(),
 pub(crate) fn window(certificate: &Certificate) -> (u64, u64) {
     (
         certificate
-            .tbs_certificate
-            .validity
+            .tbs_certificate()
+            .validity()
             .not_before
             .to_unix_duration()
             .as_secs(),
         certificate
-            .tbs_certificate
-            .validity
+            .tbs_certificate()
+            .validity()
             .not_after
             .to_unix_duration()
             .as_secs(),
@@ -312,8 +312,8 @@ pub(crate) fn extension<'a, T: der::Decode<'a> + const_oid::AssociatedOid>(
     certificate: &'a Certificate,
 ) -> Option<T> {
     certificate
-        .tbs_certificate
-        .extensions
+        .tbs_certificate()
+        .extensions()
         .as_ref()?
         .iter()
         .find(|extension| extension.extn_id == T::OID)
@@ -337,8 +337,8 @@ pub(crate) fn named_certificate<'a>(
 ) -> Option<&'a Certificate> {
     certificates.iter().find(|certificate| match signer {
         SignerIdentifier::IssuerAndSerialNumber(named) => {
-            certificate.tbs_certificate.issuer == named.issuer
-                && certificate.tbs_certificate.serial_number == named.serial_number
+            certificate.tbs_certificate().issuer() == &named.issuer
+                && certificate.tbs_certificate().serial_number() == &named.serial_number
         }
         SignerIdentifier::SubjectKeyIdentifier(named) => {
             extension::<SubjectKeyIdentifier>(certificate).is_some_and(|own| own == *named)
@@ -373,7 +373,7 @@ pub(crate) fn now() -> u64 {
 /// Whether a certificate was issued under its own name, as a renewed
 /// authority's is.
 fn self_issued(certificate: &Certificate) -> bool {
-    certificate.tbs_certificate.subject == certificate.tbs_certificate.issuer
+    certificate.tbs_certificate().subject() == certificate.tbs_certificate().issuer()
 }
 
 /// Whether `certificate` is the anchor `anchor`.
@@ -384,9 +384,9 @@ fn self_issued(certificate: &Certificate) -> bool {
 /// is anyone's.
 fn is_anchor(certificate: &Certificate, anchor: &Certificate) -> bool {
     certificate == anchor
-        || (certificate.tbs_certificate.subject == anchor.tbs_certificate.subject
-            && certificate.tbs_certificate.subject_public_key_info
-                == anchor.tbs_certificate.subject_public_key_info)
+        || (certificate.tbs_certificate().subject() == anchor.tbs_certificate().subject()
+            && certificate.tbs_certificate().subject_public_key_info()
+                == anchor.tbs_certificate().subject_public_key_info())
 }
 
 /// Walk from `signer` to an anchor, checking every link.
@@ -401,7 +401,7 @@ pub fn evaluate(
     at: u64,
 ) -> TrustReport {
     let mut report = TrustReport {
-        chain: vec![signer.tbs_certificate.subject.to_string()],
+        chain: vec![signer.tbs_certificate().subject().to_string()],
         ..Default::default()
     };
 
@@ -433,7 +433,7 @@ pub fn evaluate(
         if !valid_at(&current, at) {
             report.problems.push(format!(
                 "{} was not valid at the instant the signature is judged at",
-                current.tbs_certificate.subject
+                current.tbs_certificate().subject()
             ));
         }
 
@@ -451,7 +451,9 @@ pub fn evaluate(
         let issuer = anchors
             .iter()
             .chain(carried.iter())
-            .filter(|candidate| candidate.tbs_certificate.subject == current.tbs_certificate.issuer)
+            .filter(|candidate| {
+                candidate.tbs_certificate().subject() == current.tbs_certificate().issuer()
+            })
             .find(|candidate| match signed_by(&current, candidate) {
                 Ok(()) => true,
                 Err(problem) => {
@@ -464,7 +466,7 @@ pub fn evaluate(
             report.problems.push(refusal.unwrap_or_else(|| {
                 format!(
                     "no path to a trusted anchor: nothing here issued {}",
-                    current.tbs_certificate.issuer
+                    current.tbs_certificate().issuer()
                 )
             }));
             return report;
@@ -474,7 +476,7 @@ pub fn evaluate(
         if issuer == current {
             report.problems.push(format!(
                 "no path to a trusted anchor: {} signed itself and is not one",
-                current.tbs_certificate.subject
+                current.tbs_certificate().subject()
             ));
             return report;
         }
@@ -497,7 +499,7 @@ pub fn evaluate(
         if !constraints.as_ref().is_some_and(|basic| basic.ca) {
             report.problems.push(format!(
                 "{} signed a certificate without being an authority",
-                issuer.tbs_certificate.subject
+                issuer.tbs_certificate().subject()
             ));
         }
         // And when its key usage is restricted, issuing has to be part of it
@@ -506,7 +508,7 @@ pub fn evaluate(
             if !usage.0.contains(KeyUsages::KeyCertSign) {
                 report.problems.push(format!(
                     "{} signed a certificate though its key usage does not allow it",
-                    issuer.tbs_certificate.subject
+                    issuer.tbs_certificate().subject()
                 ));
             }
         }
@@ -520,7 +522,7 @@ pub fn evaluate(
             if below.clone().count() > usize::from(limit) {
                 report.problems.push(format!(
                     "{} allows {limit} authorities below it, and the path has more",
-                    issuer.tbs_certificate.subject
+                    issuer.tbs_certificate().subject()
                 ));
             }
         }
@@ -538,7 +540,7 @@ pub fn evaluate(
         }
         report
             .chain
-            .push(issuer.tbs_certificate.subject.to_string());
+            .push(issuer.tbs_certificate().subject().to_string());
         current = issuer;
     }
 

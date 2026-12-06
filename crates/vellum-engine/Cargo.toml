@@ -35,9 +35,9 @@ skrifa = "0.42"
 # would put megabytes into every stamped document.
 subsetter = "0.2"
 # The digest a signature is computed over, and the one the RSA signing key is
-# parameterised by. Pinned to the generation cms and rsa are built on: lopdf
-# carries its own copy for encryption, which we do not touch.
-sha2 = { version = "0.10", features = ["oid"] }
+# parameterised by. The generation cms, rsa and lopdf are all built on, so one
+# copy serves the three.
+sha2 = "0.11"
 # JPEG encoding for page previews, and PNG decoding for stamping: a PNG has
 # to become raw samples to enter a PDF, while a JPEG goes in untouched. GIF
 # and WebP decode an authored document's images once, under limits, before
@@ -56,19 +56,20 @@ imagesize = "0.14"
 # Already in the tree through krilla and hayro.
 flate2 = "1"
 # The signature value itself: a CMS SignedData, its certificates, the RSA
-# signature and the ASN.1 they are all written in. These sit on the older
-# RustCrypto generation, which costs a second copy of `digest` next to the one
-# lopdf uses — the alternative was release-candidate crates in the one path
-# where correctness is legally load-bearing.
-cms = { version = "0.2.3", features = ["builder"] }
-x509-cert = "0.2"
-rsa = { version = "0.9", features = ["sha2"] }
-der = "0.7"
-const-oid = { version = "0.9", features = ["db"] }
-getrandom = "0.2"
-sha1 = "0.10"
+# signature and the ASN.1 they are all written in, on the RustCrypto
+# generation of rsa 0.10, the first rsa release fixed for RUSTSEC-2023-0071.
+# cms has no stable release on that generation yet: it is pinned to the exact
+# release candidate, and moves to 0.3.0 when that ships. Staying on cms 0.2
+# would have kept rsa 0.9, which cms 0.2 pulls in for itself.
+cms = { version = "=0.3.0-rc.2", features = ["builder"] }
+x509-cert = "0.3.1"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+der = "0.8"
+const-oid = { version = "0.10", features = ["db"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+sha1 = "0.11"
 
 [dev-dependencies]
 # Building a throwaway certificate for the signature tests, so that no private
 # key is ever checked into the repository.
-x509-cert = { version = "0.2", features = ["builder"] }
+x509-cert = { version = "0.3.1", features = ["builder"] }
