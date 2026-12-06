@@ -1,6 +1,6 @@
 {
   "name": "@c9up/vellum-darwin-arm64",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "The darwin-arm64 native engine of @c9up/vellum, installed by it as an optional dependency.",
   "os": [
     "darwin"

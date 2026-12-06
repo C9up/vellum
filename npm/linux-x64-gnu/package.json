@@ -1,6 +1,6 @@
 {
   "name": "@c9up/vellum-linux-x64-gnu",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "The linux-x64-gnu native engine of @c9up/vellum, installed by it as an optional dependency.",
   "os": [
     "linux"

@@ -1,6 +1,6 @@
 {
   "name": "@c9up/vellum-win32-x64-msvc",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "The win32-x64-msvc native engine of @c9up/vellum, installed by it as an optional dependency.",
   "os": [
     "win32"

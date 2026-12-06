@@ -1,6 +1,6 @@
 {
   "name": "@c9up/vellum",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "PDF toolkit — convert PDF pages to images, author and inspect documents",
   "license": "MIT",
   "type": "module",
@@ -54,11 +54,11 @@
     "@c9up/flare": "^0.1.0"
   },
   "optionalDependencies": {
-    "@c9up/vellum-linux-x64-gnu": "0.1.10",
-    "@c9up/vellum-linux-arm64-gnu": "0.1.10",
-    "@c9up/vellum-darwin-x64": "0.1.10",
-    "@c9up/vellum-darwin-arm64": "0.1.10",
-    "@c9up/vellum-win32-x64-msvc": "0.1.10"
+    "@c9up/vellum-linux-x64-gnu": "0.1.11",
+    "@c9up/vellum-linux-arm64-gnu": "0.1.11",
+    "@c9up/vellum-darwin-x64": "0.1.11",
+    "@c9up/vellum-darwin-arm64": "0.1.11",
+    "@c9up/vellum-win32-x64-msvc": "0.1.11"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
