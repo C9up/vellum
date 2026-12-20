@@ -75,7 +75,7 @@ describe("PdfDocument — images", () => {
 		expect(doc.y - top).toBe(20);
 	});
 
-	it("opens an image once, from a path, a data URL or bytes", async () => {
+	it("opens an image once, from a data URL or bytes", async () => {
 		const doc = page();
 		const opened = doc.openImage(HALVES);
 		expect([opened.width, opened.height, opened.orientation]).toEqual([

@@ -5,7 +5,8 @@
 //! and bounded first, and a PNG, GIF or WebP — which krilla has to decode
 //! into samples anyway — is decoded once here, under limits, so a broken or
 //! hostile file is refused where it is given rather than when the document
-//! ends. A JPEG goes into the PDF as it is, so only its header is read.
+//! ends. A JPEG goes into the PDF as it is, so only its headers are read:
+//! its scan data is not checked, and a reader shows what it can of it.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -59,8 +60,15 @@ pub fn kind(bytes: &[u8]) -> Option<ImageKind> {
     }
 }
 
-/// Decode under limits, to refuse what krilla would fail on later.
-fn validate(bytes: &[u8], kind: ImageKind) -> Result<(), ComposeError> {
+/// What a decoder may allocate beyond the samples of the image itself: its
+/// working buffers, a colour profile, a palette.
+const DECODE_SLACK: u64 = 16 * 1024 * 1024;
+
+/// Decode under limits, to refuse what krilla would fail on later. The
+/// decoder may allocate what the pixels the header claims need (8 bytes
+/// each, 16-bit RGBA) and a little more: a small image whose colour profile
+/// or text chunk inflates to gigabytes is refused, not decoded.
+fn validate(bytes: &[u8], kind: ImageKind, pixels: u64) -> Result<(), ComposeError> {
     let format = match kind {
         ImageKind::Png => image::ImageFormat::Png,
         ImageKind::Gif => image::ImageFormat::Gif,
@@ -69,7 +77,7 @@ fn validate(bytes: &[u8], kind: ImageKind) -> Result<(), ComposeError> {
     };
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8);
+    limits.max_alloc = Some(pixels.saturating_mul(8).saturating_add(DECODE_SLACK));
     reader.limits(limits);
     reader
         .decode()
@@ -195,7 +203,7 @@ impl LoadedImage {
                 "an image of {width} x {height} pixels is over the limit of {MAX_IMAGE_PIXELS}"
             )));
         }
-        validate(&data, kind)?;
+        validate(&data, kind, u64::from(width) * u64::from(height))?;
         let orientation = match kind {
             ImageKind::Jpeg => jpeg_orientation(&data),
             _ => 1,
@@ -387,6 +395,36 @@ mod tests {
         jpeg.extend_from_slice(&app1);
         jpeg.extend_from_slice(&encoded[2..]);
         jpeg
+    }
+
+    #[test]
+    fn refuses_a_jpeg_with_corrupt_headers_but_not_one_with_corrupt_scan_data() {
+        let jpeg = halves_jpeg(1);
+        assert!(LoadedImage::load(jpeg.clone(), true).is_ok());
+        let marker = |code: u8| {
+            jpeg.windows(2)
+                .position(|bytes| bytes == [0xff, code])
+                .unwrap()
+        };
+        let scan = marker(0xda);
+        let start = scan + 2 + usize::from(u16::from_be_bytes([jpeg[scan + 2], jpeg[scan + 3]]));
+
+        let mut table = jpeg.clone();
+        let huffman = marker(0xc4);
+        table[huffman + 5..huffman + 25].fill(0xff);
+        assert!(LoadedImage::load(table, true).is_err(), "a broken table");
+        assert!(
+            LoadedImage::load(jpeg[..start - 3].to_vec(), true).is_err(),
+            "cut inside the scan header"
+        );
+
+        // krilla copies a JPEG as it is, and its scan data is not decoded
+        // here: garbage there is written, not refused.
+        let mut corrupt = jpeg.clone();
+        let end = corrupt.len() - 2;
+        corrupt[start..end].fill(0xa5);
+        assert!(LoadedImage::load(corrupt, true).is_ok());
+        assert!(LoadedImage::load(jpeg[..start + 4].to_vec(), true).is_ok());
     }
 
     #[test]
