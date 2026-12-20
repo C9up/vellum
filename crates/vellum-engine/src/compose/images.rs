@@ -5,8 +5,9 @@
 //! and bounded first, and a PNG, GIF or WebP — which krilla has to decode
 //! into samples anyway — is decoded once here, under limits, so a broken or
 //! hostile file is refused where it is given rather than when the document
-//! ends. A JPEG goes into the PDF as it is, so only its headers are read:
-//! its scan data is not checked, and a reader shows what it can of it.
+//! ends. A JPEG goes into the PDF as it is (DCT passthrough, its bytes are
+//! kept), but it is decoded here once too, only to check it: a corrupt scan
+//! is refused where it is given instead of showing a broken image.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -73,7 +74,7 @@ fn validate(bytes: &[u8], kind: ImageKind, pixels: u64) -> Result<(), ComposeErr
         ImageKind::Png => image::ImageFormat::Png,
         ImageKind::Gif => image::ImageFormat::Gif,
         ImageKind::WebP => image::ImageFormat::WebP,
-        ImageKind::Jpeg => return Ok(()),
+        ImageKind::Jpeg => return validate_jpeg(bytes),
     };
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
@@ -83,6 +84,23 @@ fn validate(bytes: &[u8], kind: ImageKind, pixels: u64) -> Result<(), ComposeErr
         .decode()
         .map(drop)
         .map_err(|error| invalid(format!("the image cannot be decoded: {error}")))
+}
+
+/// Decode a JPEG in strict mode, to refuse a corrupt scan; the pixels are
+/// dropped and the file is embedded as it is. `image` would not do: it turns
+/// strict mode off, and a damaged scan then decodes as a grey-filled picture.
+fn validate_jpeg(bytes: &[u8]) -> Result<(), ComposeError> {
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    use zune_jpeg::zune_core::options::DecoderOptions;
+    // The pixel count was bounded by the caller before this decodes.
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX));
+    zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options)
+        .decode()
+        .map(drop)
+        .map_err(|error| invalid(format!("the JPEG cannot be decoded: {error:?}")))
 }
 
 /// The EXIF orientation of a JPEG (tag 0x0112 of IFD0), or 1.
@@ -310,6 +328,45 @@ mod tests {
         assert!(LoadedImage::load(b"BM not supported".to_vec(), true).is_err());
     }
 
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let noise = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([
+                (x * 7 % 256) as u8,
+                (y * 13 % 256) as u8,
+                ((x ^ y) % 256) as u8,
+            ])
+        });
+        noise
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_valid_jpeg_is_kept_as_it_is_and_a_corrupt_one_is_refused() {
+        let bytes = jpeg(64, 64);
+        let image = LoadedImage::load(bytes.clone(), true).unwrap();
+        assert_eq!(*image.data, bytes);
+        let mut cut = bytes.clone();
+        cut.truncate(cut.len() / 2);
+        assert_eq!(
+            LoadedImage::load(cut, true).err().map(|e| e.code),
+            Some("INVALID_IMAGE"),
+            "truncated"
+        );
+        let mut damaged = bytes;
+        let scan = damaged.len() / 2;
+        for byte in &mut damaged[scan..scan + 64] {
+            *byte = 0xff;
+        }
+        assert_eq!(
+            LoadedImage::load(damaged, true).err().map(|e| e.code),
+            Some("INVALID_IMAGE"),
+            "damaged"
+        );
+    }
+
     #[test]
     fn refuses_a_truncated_png_where_it_is_given() {
         let mut bytes = png(64, 64);
@@ -398,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_jpeg_with_corrupt_headers_but_not_one_with_corrupt_scan_data() {
+    fn refuses_a_jpeg_with_corrupt_headers_or_scan_data() {
         let jpeg = halves_jpeg(1);
         assert!(LoadedImage::load(jpeg.clone(), true).is_ok());
         let marker = |code: u8| {
@@ -418,13 +475,16 @@ mod tests {
             "cut inside the scan header"
         );
 
-        // krilla copies a JPEG as it is, and its scan data is not decoded
-        // here: garbage there is written, not refused.
+        // krilla copies a JPEG as it is; the scan data is decoded here, in
+        // strict mode, so garbage or a cut there is refused.
         let mut corrupt = jpeg.clone();
         let end = corrupt.len() - 2;
         corrupt[start..end].fill(0xa5);
-        assert!(LoadedImage::load(corrupt, true).is_ok());
-        assert!(LoadedImage::load(jpeg[..start + 4].to_vec(), true).is_ok());
+        assert!(LoadedImage::load(corrupt, true).is_err(), "garbage scan");
+        assert!(
+            LoadedImage::load(jpeg[..start + 4].to_vec(), true).is_err(),
+            "cut scan"
+        );
     }
 
     #[test]

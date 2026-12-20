@@ -2121,6 +2121,7 @@ dependencies = [
  "unicode-segmentation",
  "usvg",
  "x509-cert",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -43,6 +43,10 @@ sha2 = "0.11"
 # and WebP decode an authored document's images once, under limits, before
 # krilla does: the same decoders krilla carries, so nothing more is built.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# The JPEG decoder `image` carries, used directly: `image` decodes with strict
+# mode off, and a truncated or damaged scan comes back as a grey-filled
+# picture. Strict mode refuses it. Already in the tree through `image`.
+zune-jpeg = "0.5.5"
 # SVG drawn as vectors into an authored page, through usvg; the version
 # krilla 0.8 is built with.
 krilla-svg = "0.8.1"

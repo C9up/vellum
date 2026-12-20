@@ -390,18 +390,39 @@ describe("PdfDocument — hostile images", () => {
 		expect(() => page().image(noScan)).toThrow(errors.E_VELLUM_INVALID_IMAGE);
 	});
 
-	it("writes a JPEG with a valid header and corrupt scan data as it is, without a failure", async () => {
-		// krilla copies a JPEG into the PDF and nothing here decodes it, so
-		// neither the add nor end() fails: the reader shows what it can.
+	it("refuses a JPEG whose scan data is corrupt or cut, where it is given", () => {
+		// The scan data is decoded (strict) once to check it; the bytes are
+		// still the ones embedded.
 		const jpeg = fixture("rgb.jpg");
 		const scan = jpeg.indexOf(Buffer.from([0xff, 0xda]));
 		const start = scan + 2 + jpeg.readUInt16BE(scan + 2);
 		const corrupt = Buffer.from(jpeg);
 		corrupt.fill(0xa5, start, corrupt.length - 2);
-		const doc = page();
-		doc.image(corrupt, 0, 0);
-		const pdf = await written(doc);
-		expect(pdf.length).toBeGreaterThan(corrupt.length);
-		await expect(vellum.render(pdf, { page: 1 })).resolves.toBeDefined();
+		expect(() => page().image(corrupt, 0, 0)).toThrow(
+			errors.E_VELLUM_INVALID_IMAGE,
+		);
+		const cut = jpeg.subarray(0, start + Math.floor((jpeg.length - start) / 2));
+		expect(() => page().image(cut, 0, 0)).toThrow(
+			errors.E_VELLUM_INVALID_IMAGE,
+		);
 	});
+
+	it.each(["rgb.jpg", "grey.jpg", "cmyk.jpg", "exif6.jpg"])(
+		"passes the valid JPEG %s through as it is, DCT-encoded",
+		async (name) => {
+			const jpeg = fixture(name);
+			const doc = page();
+			doc.image(jpeg, 0, 0);
+			const read = readObjects(await written(doc));
+			const images = [...read.objects.values()].filter(
+				(object): object is PdfStream =>
+					object instanceof PdfStream &&
+					read.name(object.dict, "Subtype") === "Image",
+			);
+			expect(images).toHaveLength(1);
+			const [image] = images;
+			expect(read.name(image?.dict, "Filter")).toBe("DCTDecode");
+			expect(image?.raw.equals(jpeg)).toBe(true);
+		},
+	);
 });
