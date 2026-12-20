@@ -110,7 +110,9 @@ function typecheck(source: string): string {
 }
 
 describe("vellum > the config `ream configure` generates", () => {
-	it("compiles where it lands", async () => {
+	// It runs the real tsc in a child process: several seconds on a busy
+	// machine, past vitest's 5 s default.
+	it("compiles where it lands", { timeout: 60_000 }, async () => {
 		// `#start/env` belongs to the application, so it stands in for one that
 		// returns what a real one returns: a string.
 		const source = (await generated()).replace(
