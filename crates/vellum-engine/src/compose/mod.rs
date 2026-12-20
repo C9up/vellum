@@ -897,12 +897,16 @@ impl Composer {
             .map_err(|error| ComposeError::new("WRITE_FAILED", error.to_string()))?;
         // Fields with a value are drawn as filling an existing form draws
         // them, then everything is encrypted, last.
-        if !values.is_empty() {
+        let filled = !values.is_empty();
+        if filled {
             out = crate::fill_form(&out, &values)
                 .map_err(|error| ComposeError::new("WRITE_FAILED", error))?;
         }
-        if self.encryption.is_some() {
+        if filled || self.encryption.is_some() {
             let mut document = lopdf::Document::load_mem(&out).map_err(failed)?;
+            // Every widget carries its appearance: filling asked readers to
+            // regenerate them, which this document does not need.
+            self.drop_need_appearances(&mut document);
             self.encrypt(&mut document)?;
             out.clear();
             document

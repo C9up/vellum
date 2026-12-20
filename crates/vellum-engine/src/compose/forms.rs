@@ -94,7 +94,7 @@ impl Format {
                 }
             }
             Self::Percent { decimals, .. } if *decimals > 10 => {
-                return Err(invalid("a percent format has at most 10 decimals"))
+                return Err(invalid("a percent format has at most 10 decimals"));
             }
             _ => {}
         }
@@ -526,6 +526,32 @@ impl Composer {
         appearances.set("N", appearance);
         dictionary.set("AP", Object::Dictionary(appearances));
         Ok(())
+    }
+
+    /// Remove the `NeedAppearances` that filling sets: the widgets written
+    /// here hold their appearance, drawn.
+    pub(crate) fn drop_need_appearances(&self, document: &mut Document) {
+        let form = document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get(b"AcroForm").ok().cloned());
+        match form {
+            Some(Object::Reference(id)) => {
+                if let Ok(dictionary) = document
+                    .get_object_mut(id)
+                    .and_then(|object| object.as_dict_mut())
+                {
+                    dictionary.remove(b"NeedAppearances");
+                }
+            }
+            Some(Object::Dictionary(mut dictionary)) => {
+                dictionary.remove(b"NeedAppearances");
+                if let Ok(catalog) = document.catalog_mut() {
+                    catalog.set("AcroForm", Object::Dictionary(dictionary));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Encrypt the written document, AES-256 revision 6.

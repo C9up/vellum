@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { errors, PdfDocument, registerFile, toBytes } from "../../src/index.js";
-import { type PdfName, type PdfRef, readObjects } from "./pdfObjects.js";
+import {
+	PdfDict,
+	type PdfName,
+	type PdfObjects,
+	type PdfRef,
+	readObjects,
+} from "./pdfObjects.js";
 
 async function bytesOf(doc: PdfDocument): Promise<Buffer> {
 	const done = toBytes(doc);
@@ -79,6 +85,122 @@ describe("PdfDocument — embedded files", () => {
 		const refused = new PdfDocument({ subset: "PDF/A-2b" });
 		refused.file(XML, { name: "x.xml", type: "text/xml", description: "x" });
 		expect(() => refused.end()).toThrow(errors.E_VELLUM_VALIDATION);
+	});
+});
+
+/** The files the catalog's /AF lists, in order, with what each one says. */
+function associatedFiles(objects: PdfObjects) {
+	const list = objects.get(objects.catalog, "AF");
+	if (!Array.isArray(list)) throw new Error("the catalog has no /AF");
+	return list.map((entry) => {
+		const spec = objects.resolve(entry);
+		const embedded = objects.dict(spec, "EF");
+		return {
+			name: objects.text(spec, "F"),
+			relationship: objects.name(spec, "AFRelationship"),
+			params: objects.dict(objects.get(embedded, "F"), "Params"),
+			objects,
+		};
+	});
+}
+
+function listedFiles(objects: PdfObjects): string[] {
+	const names = objects.get(objects.catalog, "Names");
+	return [...objects.nameTree(objects.get(names, "EmbeddedFiles")).keys()];
+}
+
+describe("PdfDocument — /AF and the options of file()", () => {
+	it("lists every file in /AF with its relationship, and leaves a hidden one out of /EmbeddedFiles", async () => {
+		const doc = new PdfDocument({ compress: false });
+		doc.text("Annexes");
+		const relationships = [
+			"Source",
+			"Data",
+			"Alternative",
+			"Supplement",
+			"Unspecified",
+		] as const;
+		for (const relationship of relationships)
+			doc.file(Buffer.from(relationship), {
+				name: `${relationship}.txt`,
+				relationship,
+			});
+		doc.file(Buffer.from("caché"), {
+			name: "cache.txt",
+			hidden: true,
+			relationship: "Supplement",
+		});
+		const objects = readObjects(await bytesOf(doc));
+		const files = associatedFiles(objects);
+		expect(files.map(({ name, relationship }) => [name, relationship])).toEqual(
+			[
+				["Source.txt", "Source"],
+				["Data.txt", "Data"],
+				["Alternative.txt", "Alternative"],
+				["Supplement.txt", "Supplement"],
+				["Unspecified.txt", "Unspecified"],
+				["cache.txt", "Supplement"],
+			],
+		);
+		expect(listedFiles(objects).sort()).toEqual(
+			relationships.map((relationship) => `${relationship}.txt`).sort(),
+		);
+	});
+
+	it("writes a file's creation and modification dates in its parameters", async () => {
+		const doc = new PdfDocument({ compress: false });
+		doc.text("Dates");
+		doc.file(Buffer.from("a"), {
+			name: "a.txt",
+			creationDate: new Date(Date.UTC(2026, 0, 2, 3, 4, 5)),
+			modifiedDate: new Date(Date.UTC(2026, 5, 7, 8, 9, 10)),
+		});
+		doc.file(Buffer.from("b"), {
+			name: "b.txt",
+			hidden: true,
+			creationDate: new Date(Date.UTC(2025, 11, 31, 23, 59, 59)),
+		});
+		const [shown, hidden] = associatedFiles(readObjects(await bytesOf(doc)));
+		expect(shown?.params.raw("CreationDate")).toMatchObject({
+			text: "D:20260102030405Z",
+		});
+		expect(shown?.params.raw("ModDate")).toMatchObject({
+			text: "D:20260607080910Z",
+		});
+		expect(hidden?.params.raw("CreationDate")).toMatchObject({
+			text: "D:20251231235959Z",
+		});
+	});
+
+	it("lists the files of a PDF/A-3b document in /AF, the XML as Alternative", async () => {
+		const doc = new PdfDocument({ subset: "PDF/A-3b", compress: false });
+		doc.text("Facture 2026-041");
+		const description = "Factur-X";
+		doc.file(XML, {
+			name: "factur-x.xml",
+			type: "text/xml",
+			relationship: "Alternative",
+			description,
+			modifiedDate: new Date(Date.UTC(2026, 0, 1)),
+		});
+		doc.file(Buffer.from("détail"), {
+			name: "detail.txt",
+			type: "text/plain",
+			relationship: "Supplement",
+			description,
+			creationDate: new Date(Date.UTC(2026, 0, 1)),
+			modifiedDate: new Date(Date.UTC(2026, 0, 1)),
+		});
+		const objects = readObjects(await bytesOf(doc));
+		const files = associatedFiles(objects);
+		expect(files.map(({ name, relationship }) => [name, relationship])).toEqual(
+			[
+				["factur-x.xml", "Alternative"],
+				["detail.txt", "Supplement"],
+			],
+		);
+		expect(listedFiles(objects).sort()).toEqual(["detail.txt", "factur-x.xml"]);
+		expect(files[0]?.params).toBeInstanceOf(PdfDict);
 	});
 });
 

@@ -8,12 +8,13 @@
 //! writes none either — so they are refused under PDF/A and PDF/UA, which
 //! require one, rather than written into a document that would then fail.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krilla::embed::{AssociationKind, EmbeddedFile, MimeType};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use super::{text_string, ComposeError, Composer, Instant};
+use super::{text_string, ComposeError, Composer, Instant, Subset};
 
 /// Larger than any file a document has a use for carrying.
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -46,7 +47,7 @@ impl Relationship {
             other => {
                 return Err(invalid(format!(
                     "relationship {other:?} is not one of Alternative, Data, Source, Supplement, Unspecified"
-                )))
+                )));
             }
         })
     }
@@ -263,19 +264,114 @@ impl Composer {
     }
 
     pub(crate) fn needs_annotation_pass(&self) -> bool {
-        !self.extra_annotations.is_empty() || !self.fits.is_empty()
+        !self.extra_annotations.is_empty() || !self.fits.is_empty() || self.files_need_pass()
+    }
+
+    /// krilla writes `/AF` for PDF/A-3 only, leaves a hidden file out of the
+    /// document, and has no creation date for a file: pdfkit lists every file
+    /// in `/AF`, and the pass completes what krilla did not write.
+    fn files_need_pass(&self) -> bool {
+        let lists_files = matches!(
+            self.settings.subset,
+            Some(Subset::PdfA3A | Subset::PdfA3B | Subset::PdfA3U)
+        );
+        !self.attachments.is_empty()
+            && (!lists_files
+                || self
+                    .attachments
+                    .iter()
+                    .any(|file| file.hidden || file.created.is_some()))
+    }
+
+    /// Complete the embedded files krilla wrote: the relationship and the
+    /// creation date of each, a file of its own for each hidden one, and
+    /// the catalog's `/AF` listing every file, as pdfkit does. Answers the
+    /// filespecs made here, by file.
+    fn write_files(
+        &self,
+        document: &mut Document,
+    ) -> Result<BTreeMap<usize, ObjectId>, ComposeError> {
+        let mut made = BTreeMap::new();
+        if self.attachments.is_empty() {
+            return Ok(made);
+        }
+        let failed = |error: lopdf::Error| ComposeError::new("WRITE_FAILED", error.to_string());
+        let mut known: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+        for (&id, object) in &document.objects {
+            let Ok(dictionary) = object.as_dict() else {
+                continue;
+            };
+            if dictionary.has(b"EF")
+                && dictionary.get(b"Type").and_then(Object::as_name).ok() == Some(b"Filespec")
+            {
+                if let Ok(Object::String(name, _)) = dictionary.get(b"F") {
+                    known.push((name.clone(), id));
+                }
+            }
+        }
+        let mut listed = Vec::new();
+        for (index, file) in self.attachments.iter().enumerate() {
+            if file.hidden {
+                let id = filespec(document, file);
+                made.insert(index, id);
+                listed.push(Object::Reference(id));
+                continue;
+            }
+            let Object::String(name, _) = text_string(&file.name) else {
+                continue;
+            };
+            let Some(&(_, id)) = known.iter().find(|(known, _)| *known == name) else {
+                continue;
+            };
+            let stream = document
+                .get_object(id)
+                .and_then(|object| object.as_dict())
+                .and_then(|spec| spec.get(b"EF"))
+                .and_then(|embedded| match embedded {
+                    Object::Dictionary(embedded) => embedded.get(b"F"),
+                    _ => Err(lopdf::Error::DictKey("F".to_string())),
+                })
+                .and_then(Object::as_reference)
+                .ok();
+            document
+                .get_object_mut(id)
+                .and_then(|object| object.as_dict_mut())
+                .map_err(failed)?
+                .set(
+                    "AFRelationship",
+                    Object::Name(file.relationship.name().to_vec()),
+                );
+            if let (Some(date), Some(stream)) = (file.created.and_then(Instant::pdf_string), stream)
+            {
+                if let Ok(stream) = document
+                    .get_object_mut(stream)
+                    .and_then(|object| object.as_stream_mut())
+                {
+                    if let Ok(Object::Dictionary(parameters)) = stream.dict.get_mut(b"Params") {
+                        parameters.set("CreationDate", Object::string_literal(date));
+                    }
+                }
+            }
+            listed.push(Object::Reference(id));
+        }
+        document
+            .catalog_mut()
+            .map_err(failed)?
+            .set("AF", Object::Array(listed));
+        Ok(made)
     }
 
     /// The annotations and destination views krilla does not write.
     pub(crate) fn write_extras(&self, document: &mut Document) -> Result<(), ComposeError> {
         let failed = |error: lopdf::Error| ComposeError::new("WRITE_FAILED", error.to_string());
         let pages = document.get_pages();
+        let listed = self.write_files(document)?;
         for (page, annotation) in &self.extra_annotations {
             let Some(&page_id) = pages.get(&(*page as u32 + 1)) else {
                 continue;
             };
             let height = self.pages.get(*page).map_or(0.0, |page| page.setup.height);
-            let dictionary = self.annotation_dictionary(document, annotation, height)?;
+            let dictionary = self.annotation_dictionary(document, annotation, height, &listed)?;
             let id = document.add_object(dictionary);
             let page = document
                 .get_object_mut(page_id)
@@ -303,6 +399,7 @@ impl Composer {
         document: &mut Document,
         annotation: &PageAnnotation,
         height: f32,
+        listed: &BTreeMap<usize, ObjectId>,
     ) -> Result<Dictionary, ComposeError> {
         let [left, top, right, bottom] = annotation.rect;
         let rect = vec![
@@ -388,7 +485,10 @@ impl Composer {
                     .attachments
                     .get(*attachment)
                     .ok_or_else(|| invalid("no file has this handle"))?;
-                let filespec = filespec(document, file);
+                let filespec = match listed.get(attachment) {
+                    Some(&id) => id,
+                    None => filespec(document, file),
+                };
                 dictionary.set("FS", Object::Reference(filespec));
                 dictionary.set("Name", Object::Name(b"PushPin".to_vec()));
                 b"FileAttachment"
