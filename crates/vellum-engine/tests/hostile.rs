@@ -883,3 +883,267 @@ fn every_draw_of_a_stencil_is_charged_at_its_rgba_size() {
     let error = render_page(&stencil_draws(8), 0, &render_with(one_mib())).expect_err("refused");
     assert!(error.contains("raise maxDecodedBytes"), "got {error}");
 }
+
+// ---------------------------------------------------------------------------
+// Fonts. A font is an upload like any other: whatever its bytes say, loading
+// it is a clean refusal or a document that is written to the end.
+// ---------------------------------------------------------------------------
+
+mod fonts {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use vellum_engine::compose::fonts::MAX_FONT_BYTES;
+    use vellum_engine::compose::text::{Step, TextOptions};
+    use vellum_engine::compose::{Composer, DocumentSettings, PageSetup, Sides};
+
+    const LIBERATION: &[u8] = include_bytes!("../../../fonts/LiberationSans-Regular.ttf");
+    const TEST_SANS: &[u8] = include_bytes!("fixtures/VellumTestSans.ttf");
+    const CFF: &[u8] = include_bytes!("fixtures/Montserrat-Bold-Subset.otf");
+    const ARABIC: &[u8] = include_bytes!("fixtures/NotoSansArabic-Subset.ttf");
+    const COLLECTION: &[u8] = include_bytes!("fixtures/Pair.ttc");
+
+    const A4: PageSetup = PageSetup {
+        width: 595.28,
+        height: 841.89,
+        margins: Sides {
+            top: 72.0,
+            right: 72.0,
+            bottom: 72.0,
+            left: 72.0,
+        },
+        user_unit: 1.0,
+    };
+
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Refused,
+        Written,
+    }
+
+    /// What a document does with `bytes` as its font: load it, draw text,
+    /// finish the PDF. A refusal at load must carry the font error code; past
+    /// the load, nothing may fail.
+    fn draw_with(bytes: Vec<u8>, family: Option<&str>) -> Outcome {
+        let mut document = Composer::new(DocumentSettings::default()).unwrap();
+        document.add_page(A4).unwrap();
+        let handle = match document.load_font(bytes, family, None) {
+            Ok(handle) => handle,
+            Err(error) => {
+                assert_eq!(error.code, "INVALID_FONT", "got {error}");
+                return Outcome::Refused;
+            }
+        };
+        document.set_font(handle).unwrap();
+        document.set_font_size(12.0).unwrap();
+        let options = TextOptions {
+            width: Some(400.0),
+            ..TextOptions::default()
+        };
+        let text = "Hello Řeé fi ŵ ﻣﺮﺣﺒﺎ 0A a";
+        let mut step = document.text(text, &options).unwrap();
+        while step == Step::NeedPage {
+            document.add_page(A4).unwrap();
+            step = document.resume_text().unwrap();
+        }
+        let pdf = document.end().expect("a font that loaded is written");
+        assert!(pdf.starts_with(b"%PDF-"));
+        Outcome::Written
+    }
+
+    /// `draw_with`, but a panic is named with what caused it.
+    fn survives(label: &str, bytes: Vec<u8>) -> Outcome {
+        catch_unwind(AssertUnwindSafe(|| draw_with(bytes, None)))
+            .unwrap_or_else(|_| panic!("{label}: the engine panicked"))
+    }
+
+    fn be16(bytes: &[u8], at: usize) -> usize {
+        usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]))
+    }
+
+    /// Where each table record of a single font starts: tag, checksum, offset,
+    /// length, sixteen bytes in all.
+    fn records(font: &[u8]) -> Vec<usize> {
+        (0..be16(font, 4)).map(|index| 12 + 16 * index).collect()
+    }
+
+    fn put(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    #[test]
+    fn the_pristine_fonts_are_written() {
+        for (label, font) in [
+            ("Liberation", LIBERATION),
+            ("Vellum Test Sans", TEST_SANS),
+            ("CFF", CFF),
+            ("Arabic", ARABIC),
+            ("collection", COLLECTION),
+        ] {
+            assert_eq!(survives(label, font.to_vec()), Outcome::Written, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_table_offset_past_the_end_of_the_file_never_panics() {
+        for (label, font) in [("TrueType", TEST_SANS), ("CFF", CFF)] {
+            for record in records(font) {
+                for offset in [
+                    font.len() as u32,
+                    font.len() as u32 + 1,
+                    0xffff_fff0,
+                    u32::MAX,
+                ] {
+                    let mut bytes = font.to_vec();
+                    put(&mut bytes, record + 8, offset);
+                    survives(&format!("{label} table {record} offset {offset:#x}"), bytes);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_huge_table_length_never_panics() {
+        for (label, font) in [("TrueType", TEST_SANS), ("CFF", CFF)] {
+            for record in records(font) {
+                for length in [0x7fff_ffff, u32::MAX, 0] {
+                    let mut bytes = font.to_vec();
+                    put(&mut bytes, record + 12, length);
+                    survives(&format!("{label} table {record} length {length:#x}"), bytes);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_that_starts_inside_the_file_and_runs_past_it_never_panics() {
+        for record in records(TEST_SANS) {
+            let mut bytes = TEST_SANS.to_vec();
+            let offset = u32::from_be_bytes(bytes[record + 8..record + 12].try_into().unwrap());
+            put(&mut bytes, record + 12, TEST_SANS.len() as u32 - offset + 1);
+            survives(&format!("table {record} one byte long"), bytes);
+        }
+    }
+
+    #[test]
+    fn a_corrupted_table_directory_never_panics() {
+        for (label, font) in [("TrueType", LIBERATION), ("CFF", CFF)] {
+            let mut cases: Vec<(String, Vec<u8>)> = Vec::new();
+            for byte in 0..12 + 16 * be16(font, 4) {
+                for value in [0x00, 0xff, 0x7f, 0x80] {
+                    let mut bytes = font.to_vec();
+                    bytes[byte] = value;
+                    cases.push((format!("{label} byte {byte} set to {value:#x}"), bytes));
+                }
+            }
+            // More tables than the file has room for, and none at all.
+            for count in [0u16, 1, 0x00ff, 0x7fff, 0xffff] {
+                let mut bytes = font.to_vec();
+                bytes[4..6].copy_from_slice(&count.to_be_bytes());
+                cases.push((format!("{label} {count} tables"), bytes));
+            }
+            for (case, bytes) in cases {
+                survives(&case, bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn a_collection_pointing_outside_itself_never_panics() {
+        // 'ttcf', version, face count, then one offset per face.
+        for offset in [0u32, 4, COLLECTION.len() as u32, 0x7fff_ffff, u32::MAX] {
+            let mut bytes = COLLECTION.to_vec();
+            put(&mut bytes, 12, offset);
+            survives(&format!("first face at {offset:#x}"), bytes);
+        }
+        for count in [0u32, 1000, u32::MAX] {
+            let mut bytes = COLLECTION.to_vec();
+            put(&mut bytes, 8, count);
+            survives(&format!("{count} faces"), bytes);
+        }
+    }
+
+    #[test]
+    fn a_file_over_the_size_limit_is_refused_as_an_invalid_font() {
+        // A real font padded past the limit: the size is what refuses it.
+        let mut padded = LIBERATION.to_vec();
+        padded.resize(MAX_FONT_BYTES + 1, 0);
+        let mut document = Composer::new(DocumentSettings::default()).unwrap();
+        let error = document.load_font(padded, None, None).expect_err("refused");
+        assert_eq!(error.code, "INVALID_FONT");
+        assert!(error.message.contains("over the limit"), "got {error}");
+
+        // At the limit the size is not what refuses: the zeroes are not a font.
+        let error = document
+            .load_font(vec![0; MAX_FONT_BYTES], None, None)
+            .expect_err("not a font");
+        assert_eq!(error.code, "INVALID_FONT");
+        assert!(!error.message.contains("over the limit"), "got {error}");
+    }
+
+    /// A small deterministic generator, so a failure names a seed that
+    /// reproduces it.
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            (self.next() % bound as u64) as usize
+        }
+    }
+
+    fn corrupt(font: &[u8], seed: u64) -> Vec<u8> {
+        let mut random = Xorshift(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut bytes = font.to_vec();
+        // Half the damage lands on the header and table directory, where
+        // offsets and lengths live; the rest anywhere in the file.
+        let directory = (12 + 16 * be16(font, 4).min(40)).min(font.len());
+        for _ in 0..1 + random.below(8) {
+            let at = if random.below(2) == 0 {
+                random.below(directory)
+            } else {
+                random.below(font.len())
+            };
+            match random.below(4) {
+                0 => bytes[at] = random.next() as u8,
+                1 => bytes[at] ^= 1 << random.below(8),
+                2 => bytes[at] = 0xff,
+                _ => bytes[at] = 0,
+            }
+        }
+        if random.below(8) == 0 {
+            bytes.truncate(random.below(font.len()));
+        }
+        bytes
+    }
+
+    #[test]
+    fn randomly_corrupted_fonts_are_refused_or_written_never_a_panic() {
+        // Seeded, so a failure names the font and the seed that reproduce it.
+        // The small fixtures take most of the iterations; Liberation is large.
+        let mut refused = 0;
+        let mut written = 0;
+        for (label, font, iterations) in [
+            ("Vellum Test Sans", TEST_SANS, 1500u64),
+            ("CFF", CFF, 1500),
+            ("Arabic", ARABIC, 600),
+            ("collection", COLLECTION, 600),
+            ("Liberation", LIBERATION, 150),
+        ] {
+            for seed in 0..iterations {
+                match survives(&format!("{label}, seed {seed}"), corrupt(font, seed)) {
+                    Outcome::Refused => refused += 1,
+                    Outcome::Written => written += 1,
+                }
+            }
+        }
+        // The loop reaches both outcomes, so it is not one that always passes.
+        assert!(refused > 100, "only {refused} refused");
+        assert!(written > 100, "only {written} written");
+    }
+}

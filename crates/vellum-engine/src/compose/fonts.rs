@@ -5,7 +5,9 @@
 //! rustybuzz measures and shapes, krilla embeds. A file one of them rejects
 //! would otherwise fail later, at a point where nothing says which font did.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use rustybuzz::ttf_parser::name_id;
 use rustybuzz::{Face, Feature, UnicodeBuffer};
@@ -54,6 +56,60 @@ fn invalid(reason: impl Into<String>) -> ComposeError {
     ComposeError::new("INVALID_FONT", reason)
 }
 
+/// A collection's header must fit the file before a parser walks it: the
+/// face count is read from the file, and a count of four billion is not a
+/// loop to run (nor an offset table to read past the end of the data).
+fn check_collection(data: &[u8]) -> Result<(), ComposeError> {
+    if !data.starts_with(b"ttcf") {
+        return Ok(());
+    }
+    let word = |at: usize| {
+        data.get(at..at + 4)
+            .map(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
+    };
+    let count = word(8).ok_or_else(|| invalid("the font collection is cut short"))?;
+    let table_end = count
+        .checked_mul(4)
+        .and_then(|bytes| bytes.checked_add(12))
+        .filter(|&end| end <= data.len());
+    if count == 0 || table_end.is_none() {
+        return Err(invalid(
+            "the font collection declares more faces than its header holds",
+        ));
+    }
+    Ok(())
+}
+
+/// How many fonts the process remembers as verified: more than a document
+/// set uses, few enough that the list costs nothing to scan.
+const VERIFIED_FONTS: usize = 64;
+
+/// The fonts whose every glyph has been subset once, by a keyed hash of their
+/// bytes and face: the key is random per process, so no file can be made to
+/// pass for one that was verified.
+static VERIFIED: LazyLock<(RandomState, Mutex<VecDeque<u64>>)> =
+    LazyLock::new(|| (RandomState::new(), Mutex::new(VecDeque::new())));
+
+fn verified_key(data: &[u8], index: u32) -> u64 {
+    let mut hasher = VERIFIED.0.build_hasher();
+    data.hash(&mut hasher);
+    index.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn is_verified(key: u64) -> bool {
+    let verified = VERIFIED.1.lock().unwrap_or_else(PoisonError::into_inner);
+    verified.contains(&key)
+}
+
+fn remember_verified(key: u64) {
+    let mut verified = VERIFIED.1.lock().unwrap_or_else(PoisonError::into_inner);
+    if verified.len() == VERIFIED_FONTS {
+        verified.pop_front();
+    }
+    verified.push_back(key);
+}
+
 /// The face of a collection whose PostScript name is `family`.
 fn face_named(data: &[u8], family: &str) -> Result<u32, ComposeError> {
     let count = rustybuzz::ttf_parser::fonts_in_collection(data).unwrap_or(1);
@@ -88,6 +144,7 @@ impl LoadedFont {
                 bytes.len()
             )));
         }
+        check_collection(&bytes)?;
         let index = match (family, rustybuzz::ttf_parser::fonts_in_collection(&bytes)) {
             (Some(family), Some(_)) => face_named(&bytes, family)?,
             _ => 0,
@@ -131,14 +188,20 @@ impl LoadedFont {
         // The table directory can point past the end of the file and still
         // parse. Subsetting reads the glyphs themselves, as krilla will when
         // the document is written: a font that fails here would fail there.
-        let mut probe = subsetter::GlyphRemapper::new();
-        for character in ['0', 'A', 'a', ' '] {
-            if let Some(glyph) = face.glyph_index(character) {
-                probe.remap(glyph.0);
+        // Every glyph is tried, not a sample: which ones a document draws is
+        // its own choice, and a damaged outline fails only when it is drawn.
+        // That costs about a second on a full CJK font, so a font that passed
+        // is remembered: a server loads the same few fonts for every document.
+        let key = verified_key(&bytes, index);
+        if !is_verified(key) {
+            let mut probe = subsetter::GlyphRemapper::new();
+            for glyph in 0..face.number_of_glyphs() {
+                probe.remap(glyph);
             }
+            subsetter::subset(&bytes, index, &probe)
+                .map_err(|error| invalid(format!("the font cannot be subset: {error:?}")))?;
+            remember_verified(key);
         }
-        subsetter::subset(&bytes, index, &probe)
-            .map_err(|error| invalid(format!("the font cannot be subset: {error:?}")))?;
         let postscript_name = postscript_name(&face);
         drop(face);
 

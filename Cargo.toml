@@ -73,3 +73,21 @@ opt-level = 3
 # thousands of pages.
 [profile.dev.package.lopdf]
 opt-level = 3
+
+# The font-fuzzing tests load thousands of damaged fonts, which unoptimised
+# takes minutes. These three also run here as they do in a release build:
+# without debug assertions and overflow checks, which a damaged coverage
+# range (end before start) trips in rustybuzz's set digest, where a release
+# build wraps harmlessly.
+[profile.dev.package.rustybuzz]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package.subsetter]
+opt-level = 3
