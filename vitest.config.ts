@@ -1,7 +1,10 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
 	test: {
+		// An agent's git worktree under .claude/ holds a second copy of the
+		// suite, which the default pattern would run too.
+		exclude: [...configDefaults.exclude, ".claude/**"],
 		coverage: {
 			provider: "v8",
 			include: ["src/**"],
