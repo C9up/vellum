@@ -1406,20 +1406,13 @@ impl Composer {
             style: state.stroke_style.clone(),
         });
 
-        let visible_end = text.trim_end().len();
         let mut pen = x;
         let mut drawn = 0.0;
         let mut ops = Vec::with_capacity(glyph_runs.len() + 2);
         for glyphs in glyph_runs {
             let advance: f32 =
                 glyphs.iter().map(|glyph| glyph.advance).sum::<f32>() / 1000.0 * size;
-            drawn += glyphs
-                .iter()
-                .filter(|glyph| glyph.text_start < visible_end)
-                .map(|glyph| glyph.advance)
-                .sum::<f32>()
-                / 1000.0
-                * size;
+            drawn += glyphs.iter().map(|glyph| glyph.advance).sum::<f32>() / 1000.0 * size;
             ops.push(Op::Glyphs {
                 font: font_index,
                 size,
@@ -1433,9 +1426,19 @@ impl Composer {
             });
             pen += advance;
         }
-        // What is drawn, spaces at the end of the line left out — pdfkit
-        // underlines and links them too.
-        let width = drawn * scale;
+        // The extent underline, strike-through, link and goTo cover: pdfkit's
+        // `renderedWidth`, the line's words with the space that ends each
+        // (the last one too) and the spacing its alignment added. A line
+        // without a wrapper (no width) has no such figure in pdfkit, which
+        // writes NaN; the whole line is covered then.
+        let width = match (info.text_width, info.word_count) {
+            (Some(text_width), Some(words)) => {
+                text_width
+                    + word_spacing * (words as f32 - 1.0)
+                    + character_spacing * (text.encode_utf16().count() as f32 - 1.0)
+            }
+            _ => drawn * scale,
+        };
 
         // Decorations, in the fill colour unless the text is stroked.
         let decoration = |line_y: f32, thickness: f32| Op::Path {
@@ -2426,7 +2429,7 @@ mod tests {
         );
         let line_height = document.current_line_height(false).unwrap();
         let visible = document
-            .width_of_string("Souligné", 0.0, 100.0, &[])
+            .width_of_string("Souligné ", 0.0, 100.0, &[])
             .unwrap();
         let ops = &document.pages[0].ops;
         let Some(Op::Glyphs { fill, stroke, .. }) = ops.first() else {
@@ -2456,7 +2459,7 @@ mod tests {
         assert_eq!(*x0, 72.0);
         assert!(
             (x1 - 72.0 - visible).abs() < 0.01,
-            "the trailing space is not underlined"
+            "the trailing space is underlined, as pdfkit does"
         );
         let [Segment::Move(_, strike), _] = lines[1] else {
             panic!("a straight line");
@@ -3295,26 +3298,47 @@ mod tests {
             .collect();
         let theirs = expected("underline_strike").rules;
         assert_eq!(rules.len(), theirs.len(), "{rules:?} against {theirs:?}");
-        // pdfkit draws a decoration over the space a line ends on; here it
-        // stops at the last word. Each rule, with the size and the spaces
-        // that end its line.
-        let ends = [
-            (9.0, 1.0),
-            (20.0, 1.0),
-            (20.0, 1.0),
-            (35.0, 0.0),
-            (14.0, 0.0),
-        ];
-        let face = &document.fonts[document.font.unwrap()];
-        for ((ours, theirs), (size, spaces)) in rules.iter().zip(&theirs).zip(ends) {
-            let trailing = spaces * face.width(" ", size, &[]).unwrap();
-            let theirs = [theirs[0], theirs[1], theirs[2] - trailing, theirs[3]];
+        // Each rule, down to the space the line ends on, is pdfkit's.
+        for (ours, theirs) in rules.iter().zip(&theirs) {
             for (ours, theirs) in ours.iter().zip(theirs) {
                 assert!(
                     (ours - theirs).abs() < 0.01,
                     "{rules:?} against pdfkit's {theirs:?}"
                 );
             }
+        }
+    }
+
+    /// pdfkit's link over a justified line is its text width plus the word
+    /// spacing of every word but one, the space ending the line counted, so
+    /// it can run past the line's width. Recorded with pdfkit 0.19.1 (the
+    /// one in node_modules): link rectangles of `doc.text(..., { width: 300,
+    /// align: "justify", link })`, Liberation Sans 12 at (72, 72).
+    #[test]
+    fn a_link_over_a_justified_line_is_as_wide_as_pdfkits() {
+        let mut document = document();
+        text(
+            &mut document,
+            "Les presentes conditions generales regissent lensemble des prestations fournies par lentreprise a ses clients",
+            Some((72.0, 72.0)),
+            TextOptions {
+                width: Some(300.0),
+                align: Align::Justify,
+                link: Some(LinkTarget::Uri("http://a.b".into())),
+                ..defaults()
+            },
+        );
+        let links = &document.pages[0].links;
+        let theirs = [(72.0, 303.334), (85.799, 303.334), (99.598, 56.021)];
+        assert_eq!(links.len(), theirs.len());
+        for (link, (top, width)) in links.iter().zip(theirs) {
+            assert!((link.left - 72.0).abs() < 0.01);
+            assert!((link.top - top).abs() < 0.01, "top {} / {top}", link.top);
+            assert!(
+                (link.right - link.left - width).abs() < 0.01,
+                "width {} against pdfkit's {width}",
+                link.right - link.left
+            );
         }
     }
 
@@ -3374,24 +3398,14 @@ mod tests {
         let expected = expected("link_rectangles");
         let links = &document.pages[0].links;
         assert_eq!(links.len(), expected.links.len());
-        // Likewise a link stops at the last word of its line, where pdfkit's
-        // covers the space after it.
-        let face = &document.fonts[document.font.unwrap()];
-        let space = face.width(" ", 12.0, &[]).unwrap();
-        let lines: Vec<String> = fragments(&document)
-            .into_iter()
-            .map(|fragment| fragment.text)
-            .filter(|text| text != "Cible")
-            .collect();
-        for ((link, theirs), line) in links.iter().zip(&expected.links).zip(&lines) {
-            let spaces = (line.len() - line.trim_end().len()) as f32;
+        // A link covers the space after the last word, as pdfkit's does.
+        for (link, theirs) in links.iter().zip(&expected.links) {
             let ours = [
                 link.left,
                 link.top,
                 link.right - link.left,
                 link.bottom - link.top,
             ];
-            let theirs = [theirs[0], theirs[1], theirs[2] - spaces * space, theirs[3]];
             for (ours, theirs) in ours.iter().zip(theirs) {
                 assert!(
                     (ours - theirs).abs() < 0.01,
