@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { errors, PdfDocument, registerFile, toBytes } from "../../src/index.js";
+import { type PdfName, type PdfRef, readObjects } from "./pdfObjects.js";
 
 async function bytesOf(doc: PdfDocument): Promise<Buffer> {
 	const done = toBytes(doc);
@@ -134,28 +135,37 @@ describe("PdfDocument — annotations and destinations", () => {
 		).toThrow(errors.E_VELLUM_INVALID_COLOR);
 	});
 
-	it("opens destinations with every view", async () => {
+	it("opens destinations with every view, read back with its arguments", async () => {
 		const doc = new PdfDocument({ compress: false });
 		doc.addNamedDestination("haut", "XYZ", 72, 100, 2);
 		doc.addNamedDestination("page", "Fit");
 		doc.addNamedDestination("bord", "FitB");
 		doc.addNamedDestination("largeur", "FitH", 200);
-		doc.addNamedDestination("bordh", "FitBH");
+		doc.addNamedDestination("bordh", "FitBH", 150);
 		doc.addNamedDestination("hauteur", "FitV", 50);
-		doc.addNamedDestination("bordv", "FitBV", 50);
+		doc.addNamedDestination("bordv", "FitBV", 60);
 		doc.addNamedDestination("cadre", "FitR", 72, 72, 300, 300);
 		doc.goTo(72, 400, 100, 20, "cadre");
-		const pdf = await bytesOf(doc);
-		for (const view of [
-			"/Fit",
-			"/FitB",
-			"/FitH",
-			"/FitBH",
-			"/FitV",
-			"/FitBV",
-			"/FitR",
-		]) {
-			expect(pdf.includes(Buffer.from(view)), view).toBe(true);
+		const read = readObjects(await bytesOf(doc));
+		const dests = read.nameTree(
+			read.dict(read.dict(read.catalog, "Names"), "Dests"),
+		);
+		// The y axis is flipped on a 792 point page: 792 - y.
+		const expected: Record<string, unknown[]> = {
+			haut: ["XYZ", 72, 692, 0],
+			page: ["Fit"],
+			bord: ["FitB"],
+			largeur: ["FitH", 592],
+			bordh: ["FitBH", 642],
+			hauteur: ["FitV", 50],
+			bordv: ["FitBV", 60],
+			cadre: ["FitR", 72, 492, 300, 720],
+		};
+		expect([...dests.keys()].sort()).toEqual(Object.keys(expected).sort());
+		for (const [name, view] of Object.entries(expected)) {
+			const [page, fit, ...args] = dests.get(name) as unknown[];
+			expect(read.pageIndex(page as PdfRef), name).toBe(0);
+			expect([(fit as PdfName).name, ...args], name).toEqual(view);
 		}
 	});
 });
