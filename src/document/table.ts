@@ -177,6 +177,10 @@ interface ResolvedCell {
 	debug: boolean;
 	type: "TH" | "TD";
 	scope: "Row" | "Column" | "Both" | undefined;
+	/** The cell's `TH`/`TD`, made with its row so a span stays in the row it starts in. */
+	element?: PdfStructureElement;
+	/** The cells of its row still to be drawn, and the row's `TR` to end after the last. */
+	rowTag?: { element: PdfStructureElement; pending: number };
 }
 
 interface PlacedCell extends ResolvedCell {
@@ -604,23 +608,28 @@ export class PdfTable<Document> {
 			return cell;
 		});
 		if (rowIndex === 0) this.#ensure(row);
-		const placed = this.#measure(row, rowIndex);
-		const tr =
-			this.#structure === undefined ? undefined : this.#host.struct("TR");
-		if (tr !== undefined) this.#structure?.add(tr);
-		for (const cell of placed) {
-			const element =
-				tr === undefined
-					? undefined
-					: this.#host.struct(cell.type, {
-							scope: cell.scope,
-							rowSpan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
-							colSpan: cell.colSpan > 1 ? cell.colSpan : undefined,
-						});
-			if (element !== undefined) tr?.add(element);
-			this.#render(cell, element);
+		if (this.#structure !== undefined && row.length > 0) {
+			const tr = this.#host.struct("TR");
+			this.#structure.add(tr);
+			const rowTag = { element: tr, pending: row.length };
+			for (const cell of row) {
+				cell.element = this.#host.struct(cell.type, {
+					scope: cell.scope,
+					rowSpan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
+					colSpan: cell.colSpan > 1 ? cell.colSpan : undefined,
+				});
+				cell.rowTag = rowTag;
+				tr.add(cell.element);
+			}
 		}
-		tr?.end();
+		const placed = this.#measure(row, rowIndex);
+		for (const cell of placed) {
+			this.#render(cell, cell.element);
+			// A row ends with its last cell: a rowSpan draws in a later row.
+			if (cell.rowTag !== undefined && --cell.rowTag.pending === 0) {
+				cell.rowTag.element.end();
+			}
+		}
 		if (rowIndex < (this.#options.headerRows ?? 0)) {
 			if (rowIndex === 0) this.#headerTop = this.#rowY[0] ?? this.#position.y;
 			this.#header.push(...placed);
