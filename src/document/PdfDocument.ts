@@ -1121,6 +1121,9 @@ export class PdfDocument extends Readable {
 			y,
 			given,
 		);
+		// The open /L of each level so far, and the /LBody a sub-list goes in.
+		const lists: PdfStructureElement[] = [];
+		const bodies: PdfStructureElement[] = [];
 		for (const { text, level, number } of flat) {
 			const label =
 				listType === "numbered"
@@ -1141,20 +1144,41 @@ export class PdfDocument extends Readable {
 			}
 			const parent = given.structParent;
 			if (parent !== undefined) {
+				if (lists.length === 0) lists.push(parent);
 				const [itemType, labelType, bodyType] = given.structTypes ?? [
 					"LI",
 					"Lbl",
 					"LBody",
 				];
 				const [label, body] = this.#native.takeMarkedContents();
-				const parts: PdfStructureElement[] = [];
+				const entry = this.struct(itemType);
 				if (label !== undefined) {
-					parts.push(this.struct(labelType, [new PdfStructureContent(label)]));
+					entry.add(this.struct(labelType, [new PdfStructureContent(label)]));
 				}
-				if (body !== undefined) {
-					parts.push(this.struct(bodyType, [new PdfStructureContent(body)]));
+				// The body stays open: a sub-list is an /L inside it.
+				const bodyElement = this.struct(bodyType);
+				if (body !== undefined) bodyElement.add(new PdfStructureContent(body));
+				entry.add(bodyElement);
+				// Back up to the list this item belongs to, then down into a new
+				// /L inside the previous item's body for each level deeper.
+				while (lists.length > level) lists.pop();
+				while (lists.length < level) {
+					const nested = this.struct("L");
+					const holder = bodies[lists.length - 1];
+					if (holder !== undefined) {
+						holder.add(nested);
+					} else {
+						const wrapperBody = this.struct(bodyType);
+						wrapperBody.add(nested);
+						(lists[lists.length - 1] as PdfStructureElement).add(
+							this.struct(itemType).add(wrapperBody),
+						);
+					}
+					lists.push(nested);
 				}
-				parent.add(this.struct(itemType, parts));
+				bodies.length = level;
+				bodies[level - 1] = bodyElement;
+				(lists[level - 1] as PdfStructureElement).add(entry);
 				if (this.#native.getOpenMark() !== null) this.endMarkedContent();
 			}
 		}

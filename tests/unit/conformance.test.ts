@@ -7,6 +7,14 @@ import {
 	toBytes,
 	Vellum,
 } from "../../src/index.js";
+import {
+	PdfDict,
+	type PdfObjects,
+	PdfRef,
+	PdfStream,
+	type PdfValue,
+	readObjects,
+} from "./pdfObjects.js";
 
 const vellum = new Vellum();
 
@@ -18,9 +26,11 @@ const OUT = process.env.VELLUM_CONFORMANCE_DIR;
 
 const PROFILES = [
 	"PDF/A-1b",
+	"PDF/A-1a",
 	"PDF/A-2b",
 	"PDF/A-3b",
 	"PDF/A-2a",
+	"PDF/A-3a",
 	"PDF/UA",
 ] as const;
 
@@ -74,6 +84,50 @@ function invoice(subset: (typeof PROFILES)[number]): PdfDocument {
 	doc.page.margins.bottom = bottom;
 	doc.endMarkedContent();
 	return doc;
+}
+
+interface Node {
+	type: string;
+	/** Marked-content ids the element holds itself. */
+	mcids: number[];
+	children: Node[];
+}
+
+/** The structure tree as a reader walks it: /K followed from the root. */
+function structureOf(objects: PdfObjects): Node {
+	const trailer = objects.trailers.at(-1);
+	const catalog = objects.resolve(trailer?.raw("Root"));
+	const walk = (value: PdfValue | undefined): Node => {
+		const node: Node = {
+			type: objects.name(value, "S") ?? "Root",
+			mcids: [],
+			children: [],
+		};
+		const kids = objects.get(value, "K");
+		for (const kid of Array.isArray(kids) ? kids : [kids]) {
+			const resolved = objects.resolve(kid);
+			if (typeof resolved === "number") node.mcids.push(resolved);
+			else if (resolved instanceof PdfDict) {
+				if (kid instanceof PdfRef) node.children.push(walk(kid));
+			}
+		}
+		return node;
+	};
+	return walk(objects.get(catalog, "StructTreeRoot"));
+}
+
+function find(node: Node, type: string): Node[] {
+	return [
+		...(node.type === type ? [node] : []),
+		...node.children.flatMap((child) => find(child, type)),
+	];
+}
+
+/** The shape of a tree, as `L(LI(Lbl,LBody(L(...))))`. */
+function shape(node: Node): string {
+	return node.children.length === 0
+		? node.type
+		: `${node.type}(${node.children.map(shape).join(",")})`;
 }
 
 async function end(doc: PdfDocument): Promise<Buffer> {
@@ -173,5 +227,73 @@ describe("PdfDocument — PDF/A and PDF/UA", () => {
 		expect(() => doc.struct("P").end().add(doc.struct("Span"))).toThrow(
 			/already-ended/,
 		);
+	});
+
+	it("tags a header cell as a TH holding its own content, and a sub-list inside its item", async () => {
+		const doc = new PdfDocument({
+			subset: "PDF/UA",
+			tagged: true,
+			compress: false,
+			lang: "en",
+			displayTitle: true,
+			info: { Title: "Tagging" },
+		});
+		doc.outline.addItem("Tagging");
+		const section = doc.struct("Sect");
+		doc.addStructure(section);
+		const list = doc.struct("L");
+		section.add(list);
+		doc.list(["One", ["Inner a", ["Deep"], "Inner b"], "Two"], {
+			structParent: list,
+		});
+		doc.table({
+			structParent: section,
+			data: [
+				[
+					{ text: "Head", type: "TH", scope: "Column" },
+					{ text: "Other", type: "TH", scope: "Column" },
+				],
+				["cell", "cell"],
+			],
+		});
+		const pdf = await end(doc);
+		if (OUT !== undefined) {
+			mkdirSync(OUT, { recursive: true });
+			writeFileSync(join(OUT, "PDF_UA+tagging.pdf"), pdf);
+		}
+		const objects = readObjects(pdf);
+		const tree = structureOf(objects);
+
+		// Sub-lists are an /L in the parent item's /LBody, not flat siblings.
+		const lists = find(tree, "L");
+		expect(lists).toHaveLength(3);
+		expect(shape(lists[0] as Node)).toBe(
+			"L(LI(Lbl,LBody(L(LI(Lbl,LBody(L(LI(Lbl,LBody)))),LI(Lbl,LBody)))),LI(Lbl,LBody))",
+		);
+		const bodies = find(lists[0] as Node, "LBody");
+		expect(bodies.every((body) => body.mcids.length === 1)).toBe(true);
+
+		// A header cell holds its own content, as a data cell does.
+		const headers = find(tree, "TH");
+		expect(headers).toHaveLength(2);
+		const cells = find(tree, "TD");
+		expect(cells).toHaveLength(2);
+		for (const cell of [...headers, ...cells]) {
+			expect(cell.mcids).toHaveLength(1);
+			expect(cell.children).toHaveLength(0);
+		}
+		const page = [...objects.objects.values()].find(
+			(value): value is PdfStream =>
+				value instanceof PdfStream &&
+				value.data.toString("latin1").includes("MCID"),
+		);
+		const content = page?.data.toString("latin1") ?? "";
+		for (const cell of headers) {
+			const id = cell.mcids[0] as number;
+			// The marked content a TH points at is drawn on the page, and text
+			// is shown inside it.
+			expect(content).toMatch(new RegExp(`/MCID ${id}>>BDC[^]*?T[jJ][^]*?EMC`));
+		}
+		expect(new Set(headers.map((cell) => cell.mcids[0])).size).toBe(2);
 	});
 });

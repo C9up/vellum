@@ -82,20 +82,31 @@ describe("PdfDocument — lists, read back", () => {
 
 		const listElement = listElementOf(read);
 		expect(read.name(listElement, "S")).toBe("L");
-		// pdfkit adds the sub-list's items to the same /L, as siblings.
+		// A sub-list is an /L inside the parent item's /LBody (PDF/UA), not
+		// siblings of it in the same /L.
 		const items = children(read, listElement);
-		expect(items.map((item) => read.name(item, "S"))).toEqual([
-			"LI",
-			"LI",
-			"LI",
-			"LI",
-		]);
+		expect(items.map((item) => read.name(item, "S"))).toEqual(["LI", "LI"]);
 		for (const item of items) {
 			expect(children(read, item).map((part) => read.name(part, "S"))).toEqual([
 				"Lbl",
 				"LBody",
 			]);
 		}
+		const body = children(read, items[0])[1];
+		// The body holds its own marked content (an MCID), then the sub-list.
+		const nested = children(read, body).filter(
+			(part) => typeof part !== "number",
+		);
+		expect(nested.map((part) => read.name(part, "S"))).toEqual(["L"]);
+		const inner = children(read, nested[0]);
+		expect(inner.map((item) => read.name(item, "S"))).toEqual(["LI", "LI"]);
+		for (const item of inner) {
+			expect(children(read, item).map((part) => read.name(part, "S"))).toEqual([
+				"Lbl",
+				"LBody",
+			]);
+		}
+		expect(read.get(nested[0], "P")).toBe(body);
 	});
 
 	it("takes structTypes as given, and refuses a type a tagged PDF does not know", async () => {
