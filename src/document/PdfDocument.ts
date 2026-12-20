@@ -447,6 +447,21 @@ export class PdfRadialGradient extends PdfGradient {
 	}
 }
 
+/**
+ * A tiling pattern, made with `pattern()` and painted with `fill(pattern)`,
+ * `fillColor(pattern)` or `strokeColor(pattern)`, as a gradient is. It is
+ * repeated in the user space it is painted in.
+ */
+export class PdfPattern {
+	/** The engine's handle. */
+	readonly handle: number;
+
+	/** @internal Made by `PdfDocument.pattern()`. */
+	constructor(handle: number) {
+		this.handle = handle;
+	}
+}
+
 export interface FileOptions {
 	/**
 	 * Default: a path's base name. pdfkit records the path as given, the
@@ -544,8 +559,8 @@ export interface ImageOptions {
 	ignoreOrientation?: boolean;
 }
 
-/** A colour, or a gradient. */
-export type Colour = ColourValue | PdfGradient;
+/** A colour, a gradient, or a pattern. */
+export type Colour = ColourValue | PdfGradient | PdfPattern;
 
 export type FillRule = "even-odd" | "evenodd" | "non-zero" | "nonzero";
 
@@ -709,7 +724,7 @@ export class PdfDocument extends Readable {
 	>();
 	readonly #remSize: number;
 	#textOptions: TextOptions | undefined;
-	readonly #path = new PathRecorder();
+	#path = new PathRecorder();
 	readonly #spots = new Map<string, number>();
 	readonly #images = new Map<string, PdfImage>();
 	readonly #imageHandles = new WeakMap<PdfImage, number>();
@@ -1524,6 +1539,9 @@ export class PdfDocument extends Readable {
 		if (colour instanceof PdfGradient) {
 			return { kind: "gradient", handle: colour.handle() };
 		}
+		if (colour instanceof PdfPattern) {
+			return { kind: "pattern", handle: colour.handle };
+		}
 		return paintOf(colour, this.#spots);
 	}
 
@@ -1596,6 +1614,44 @@ export class PdfDocument extends Readable {
 			y2,
 			r2,
 		);
+	}
+
+	/**
+	 * A tiling pattern: `draw` paints one tile, and the tile is repeated
+	 * every `xStep` by `yStep`. `bBox` is `[x0, y0, x1, y1]`, what one copy
+	 * covers; a box larger than its step overlaps its neighbours. `draw` is
+	 * called at once, with this document, and paints paths only (no text,
+	 * images or pages) in a graphics state of its own, the defaults and no
+	 * clip, that is given back after. Coordinates are those of the user
+	 * space the pattern is painted in, the page's top-left origin included.
+	 *
+	 * pdfkit takes a string of raw operators, and an uncoloured pattern as
+	 * `[pattern, colour]`; here the tile is drawn in its own colours.
+	 */
+	pattern(
+		bBox: readonly [number, number, number, number],
+		xStep: number,
+		yStep: number,
+		draw: (doc: this) => void,
+	): PdfPattern {
+		// A path being built stays as it is: the tile builds its own.
+		const outer = this.#path;
+		this.#path = new PathRecorder();
+		compose(() => this.#native.beginPattern([...bBox], xStep, yStep));
+		try {
+			draw(this);
+			if (this.#path.verbs.length > 0) {
+				throw new E_VELLUM_INVALID_OPTIONS([
+					"The pattern's drawing left a path unpainted: fill, stroke or clip it.",
+				]);
+			}
+		} catch (error) {
+			this.#native.abortPattern();
+			throw error;
+		} finally {
+			this.#path = outer;
+		}
+		return new PdfPattern(compose(() => this.#native.endPattern()));
 	}
 
 	/** A spot colour, then used by its name; CMYK from 0 to 100. */

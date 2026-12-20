@@ -363,6 +363,8 @@ pub struct Composer {
     /// What `save()` stacked, the latest on top.
     pub(crate) saved: Vec<GraphicsState>,
     pub(crate) paints: PaintBook,
+    /// The pattern being drawn, while `begin_pattern()` is open.
+    pub(crate) recording: Option<drawing::PatternRecording>,
     pub(crate) destinations: Vec<links::NamedPoint>,
     pub(crate) images: Vec<images::LoadedImage>,
     pub(crate) svgs: Vec<usvg::Tree>,
@@ -412,6 +414,7 @@ impl Composer {
             state: GraphicsState::default(),
             saved: Vec::new(),
             paints: PaintBook::default(),
+            recording: None,
             destinations: Vec::new(),
             images: Vec::new(),
             svgs: Vec::new(),
@@ -447,6 +450,7 @@ impl Composer {
 
     pub fn add_page(&mut self, setup: PageSetup) -> Result<(), ComposeError> {
         self.open()?;
+        self.not_in_pattern("addPage()")?;
         setup.check()?;
         if !self.settings.buffer_pages {
             self.flushed = self.pages.len();
@@ -482,6 +486,9 @@ impl Composer {
 
     pub(crate) fn page_mut(&mut self) -> Result<&mut Page, ComposeError> {
         self.open()?;
+        // Whatever draws through here (text, images, SVG, marks, links) is
+        // not a path: a pattern holds paths.
+        self.not_in_pattern("this")?;
         let index = self.current.ok_or_else(|| {
             ComposeError::new("NO_PAGE", "there is no current page: call addPage() first")
         })?;
@@ -606,6 +613,7 @@ impl Composer {
     /// Write the document. It cannot be added to afterwards.
     pub fn end(&mut self) -> Result<Vec<u8>, ComposeError> {
         self.open()?;
+        self.not_in_pattern("end()")?;
         if self.pages.is_empty() {
             return Err(ComposeError::new(
                 "NO_PAGE",

@@ -951,6 +951,44 @@ impl NativeDocument {
         })
     }
 
+    /// Start a pattern, the box `[x0, y0, x1, y1]` repeated every `x_step`
+    /// by `y_step`: the paths painted until `endPattern()` are its tile.
+    #[napi]
+    pub fn begin_pattern(&mut self, bbox: Vec<f64>, x_step: f64, y_step: f64) -> Result<()> {
+        let [x0, y0, x1, y1] = <[f64; 4]>::try_from(bbox)
+            .map_err(|_| options_error("a pattern's box is [x0, y0, x1, y1]"))?;
+        let bbox = (
+            finite(x0, "pattern box")?,
+            finite(y0, "pattern box")?,
+            finite(x1, "pattern box")?,
+            finite(y1, "pattern box")?,
+        );
+        let x_step = finite(x_step, "xStep")?;
+        let y_step = finite(y_step, "yStep")?;
+        self.with(|document| {
+            document
+                .begin_pattern(bbox, x_step, y_step)
+                .map_err(failure)
+        })
+    }
+
+    /// The pattern's handle, for a `pattern` paint.
+    #[napi]
+    pub fn end_pattern(&mut self) -> Result<u32> {
+        self.with(|document| {
+            document
+                .end_pattern()
+                .map(|index| index as u32)
+                .map_err(failure)
+        })
+    }
+
+    /// Drop the pattern being drawn, as when what draws it threw.
+    #[napi]
+    pub fn abort_pattern(&mut self) {
+        self.inner.abort_pattern();
+    }
+
     /// A spot colour falling back to CMYK (each 0–255).
     #[napi]
     pub fn add_spot_colour(&mut self, name: String, cmyk: Vec<f64>) -> Result<u32> {
@@ -1453,7 +1491,7 @@ pub fn standard_font_file(name: String) -> Option<String> {
 }
 
 /// A colour or paint: `rgb` (0–255 each), `cmyk` (0–255 each), or a
-/// `spot` / `gradient` handle.
+/// `spot` / `gradient` / `pattern` handle.
 #[napi(object)]
 pub struct PaintInput {
     pub kind: String,
@@ -1513,6 +1551,7 @@ fn paint(input: PaintInput) -> Result<Paint> {
     match (input.kind.as_str(), input.handle) {
         ("spot", Some(handle)) => Ok(Paint::Spot(handle as usize)),
         ("gradient", Some(handle)) => Ok(Paint::Gradient(handle as usize)),
+        ("pattern", Some(handle)) => Ok(Paint::Pattern(handle as usize)),
         (kind, _) => colour(kind, &input.values.unwrap_or_default()).map(Paint::Colour),
     }
 }

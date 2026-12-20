@@ -11,7 +11,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { PdfDocument, toBytes, Vellum } from "../../src/index.js";
-import { encodePng } from "./png.js";
+import { decodePng, encodePng } from "./png.js";
 
 const vellum = new Vellum();
 const fontPath = fileURLToPath(
@@ -215,6 +215,25 @@ describe("guide: generating documents", () => {
 
 		const text = await vellum.extractText(await read(bytes));
 		expect(text).toContain("PAYÉ");
+	});
+
+	it("patterns", async () => {
+		const doc = new PdfDocument();
+		const bytes = toBytes(doc);
+
+		const stripes = doc.pattern([0, 0, 20, 20], 20, 20, (tile) => {
+			tile.rect(0, 0, 20, 10).fill("#004085");
+			tile.circle(10, 15, 3).fill("orange");
+		});
+		doc.rect(72, 300, 220, 60).fill(stripes);
+		doc.circle(400, 330, 30).strokeColor(stripes).lineWidth(8).stroke();
+		doc.end();
+
+		const png = decodePng(await vellum.render(await read(bytes), { page: 1 }));
+		// Tiles start at the page's origin: 72 and 300 are 12 and 0 into a tile.
+		expect(png.at(80, 305)[0]).toBeLessThan(30);
+		expect(png.at(100, 305)[0]).toBeLessThan(30);
+		expect(png.at(80, 316)[0]).toBeGreaterThan(240);
 	});
 
 	it("tables", async () => {

@@ -283,7 +283,7 @@ export interface TextOptionsInput {
 
 /**
  * A colour or paint: `rgb` (0–255 each), `cmyk` (0–255 each), or a
- * `spot` / `gradient` handle.
+ * `spot` / `gradient` / `pattern` handle.
  */
 
 export interface PaintInput {
@@ -701,6 +701,15 @@ export declare class NativeDocument {
 		phase?: number | undefined | null,
 	): void;
 	addGradient(input: GradientInput): number;
+	/**
+	 * Start a pattern, the box `[x0, y0, x1, y1]` repeated every `x_step`
+	 * by `y_step`: the paths painted until `endPattern()` are its tile.
+	 */
+	beginPattern(bbox: Array<number>, xStep: number, yStep: number): void;
+	/** The pattern's handle, for a `pattern` paint. */
+	endPattern(): number;
+	/** Drop the pattern being drawn, as when what draws it threw. */
+	abortPattern(): void;
 	/** A spot colour falling back to CMYK (each 0–255). */
 	addSpotColour(name: string, cmyk: Array<number>): number;
 	/** `fill`: a fill rule, or absent to only stroke. */

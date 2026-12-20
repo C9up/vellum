@@ -6,8 +6,8 @@ use std::sync::Arc;
 use krilla::paint::{FillRule, LineCap, LineJoin};
 
 use super::graphics::{
-    build_path, checked_concat, opacity, transform_segments, Clip, Gradient, Matrix, Paint,
-    Segment, SpotColour,
+    build_path, checked_concat, opacity, transform_segments, Clip, Gradient, GraphicsState, Matrix,
+    Paint, Pattern, Segment, SpotColour, IDENTITY,
 };
 use super::ops::{FillSpec, Op, StrokeSpec};
 use super::{ComposeError, Composer};
@@ -30,7 +30,87 @@ fn finite(values: &[f32], name: &str) -> Result<(), ComposeError> {
     }
 }
 
+/// A pattern being drawn: the paths so far, and the state to go back to.
+pub struct PatternRecording {
+    bbox: (f32, f32, f32, f32),
+    x_step: f32,
+    y_step: f32,
+    ops: Vec<Op>,
+    state: GraphicsState,
+    saved: Vec<GraphicsState>,
+}
+
 impl Composer {
+    pub(crate) fn not_in_pattern(&self, what: &str) -> Result<(), ComposeError> {
+        if self.recording.is_some() {
+            Err(invalid(format!(
+                "{what} cannot be used while a pattern is drawn: a pattern holds paths only"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Start a pattern: what is painted until `end_pattern()` is the tile,
+    /// in a graphics state of its own (the defaults, no clip), with the
+    /// state it was called in kept for after.
+    pub fn begin_pattern(
+        &mut self,
+        bbox: (f32, f32, f32, f32),
+        x_step: f32,
+        y_step: f32,
+    ) -> Result<(), ComposeError> {
+        self.page()?;
+        self.not_in_pattern("pattern()")?;
+        let probe = Pattern {
+            bbox,
+            x_step,
+            y_step,
+            ops: Vec::new(),
+        };
+        probe.check()?;
+        if self.paints.patterns.len() >= MAX_PAINTS {
+            return Err(invalid(format!(
+                "a document takes at most {MAX_PAINTS} patterns"
+            )));
+        }
+        self.recording = Some(PatternRecording {
+            bbox,
+            x_step,
+            y_step,
+            ops: Vec::new(),
+            state: std::mem::take(&mut self.state),
+            saved: std::mem::take(&mut self.saved),
+        });
+        debug_assert_eq!(self.state.ctm, IDENTITY);
+        Ok(())
+    }
+
+    /// Close the pattern and give its handle. The state is back as it was.
+    pub fn end_pattern(&mut self) -> Result<usize, ComposeError> {
+        let recording = self
+            .recording
+            .take()
+            .ok_or_else(|| invalid("no pattern is being drawn"))?;
+        self.state = recording.state;
+        self.saved = recording.saved;
+        self.paints.patterns.push(Pattern {
+            bbox: recording.bbox,
+            x_step: recording.x_step,
+            y_step: recording.y_step,
+            ops: recording.ops,
+        });
+        Ok(self.paints.patterns.len() - 1)
+    }
+
+    /// Drop the pattern, as when what draws it failed.
+    pub fn abort_pattern(&mut self) {
+        if let Some(recording) = self.recording.take() {
+            self.state = recording.state;
+            self.saved = recording.saved;
+        }
+    }
+
     pub fn save(&mut self) -> Result<(), ComposeError> {
         if self.saved.len() >= MAX_SAVE_DEPTH {
             return Err(invalid(format!(
@@ -65,6 +145,9 @@ impl Composer {
             Paint::Colour(_) => true,
             Paint::Spot(index) => index < self.paints.spots.len(),
             Paint::Gradient(index) => index < self.paints.gradients.len(),
+            // A pattern cannot be drawn with a pattern: only one that is
+            // finished, and not from inside another.
+            Paint::Pattern(index) => index < self.paints.patterns.len() && self.recording.is_none(),
         };
         if known {
             Ok(())
@@ -196,7 +279,10 @@ impl Composer {
             ctm: state.ctm,
             clips: state.clips.clone(),
         };
-        self.page_mut()?.ops.push(op);
+        match &mut self.recording {
+            Some(recording) => recording.ops.push(op),
+            None => self.page_mut()?.ops.push(op),
+        }
         Ok(())
     }
 
@@ -432,6 +518,91 @@ mod tests {
             right.b > 200 && right.r < 60,
             "blue on the right: {right:?}"
         );
+    }
+
+    /// A red square in a 20 by 20 box at the origin, tiled every 40 by 30.
+    fn tiled(document: &mut Composer, bbox: (f32, f32, f32, f32), steps: (f32, f32)) -> usize {
+        document.begin_pattern(bbox, steps.0, steps.1).unwrap();
+        document
+            .set_fill(Paint::Colour(Colour::Rgb(255, 0, 0)))
+            .unwrap();
+        document
+            .paint_path(&rect(0.0, 0.0, 20.0, 20.0), Some(FillRule::NonZero), false)
+            .unwrap();
+        document.end_pattern().unwrap()
+    }
+
+    #[test]
+    fn a_pattern_repeats_at_its_step() {
+        let mut document = document();
+        let pattern = tiled(&mut document, (0.0, 0.0, 20.0, 20.0), (40.0, 30.0));
+        // What was painted in the tile does not leak out of it.
+        assert_eq!(document.state.fill, Paint::BLACK);
+        document.set_fill(Paint::Pattern(pattern)).unwrap();
+        document
+            .paint_path(
+                &rect(0.0, 0.0, 200.0, 200.0),
+                Some(FillRule::NonZero),
+                false,
+            )
+            .unwrap();
+        let pixmap = pixels(&mut document);
+        assert!(is(at(&pixmap, 10, 10), 255, 0, 0), "the first copy");
+        assert!(is(at(&pixmap, 50, 10), 255, 0, 0), "one x step along");
+        assert!(is(at(&pixmap, 10, 40), 255, 0, 0), "one y step down");
+        assert!(is(at(&pixmap, 130, 100), 255, 0, 0), "and further");
+        assert!(is(at(&pixmap, 30, 10), 255, 255, 255), "the gap in x");
+        assert!(is(at(&pixmap, 10, 25), 255, 255, 255), "the gap in y");
+    }
+
+    #[test]
+    fn a_pattern_box_larger_than_its_step_overlaps() {
+        let mut document = document();
+        // Each copy is 20 wide, every 10: they run into one another.
+        let pattern = tiled(&mut document, (0.0, 0.0, 20.0, 20.0), (10.0, 40.0));
+        document.set_fill(Paint::Pattern(pattern)).unwrap();
+        document
+            .paint_path(
+                &rect(0.0, 0.0, 200.0, 200.0),
+                Some(FillRule::NonZero),
+                false,
+            )
+            .unwrap();
+        let pixmap = pixels(&mut document);
+        assert!(is(at(&pixmap, 5, 10), 255, 0, 0));
+        assert!(is(at(&pixmap, 95, 10), 255, 0, 0), "no gap along x");
+        assert!(is(at(&pixmap, 95, 30), 255, 255, 255), "the gap in y");
+    }
+
+    #[test]
+    fn a_pattern_holds_paths_only() {
+        let mut document = document();
+        document
+            .begin_pattern((0.0, 0.0, 10.0, 10.0), 10.0, 10.0)
+            .unwrap();
+        assert!(document.add_page(PAGE).is_err());
+        assert!(document.end().is_err());
+        assert!(document
+            .begin_pattern((0.0, 0.0, 10.0, 10.0), 10.0, 10.0)
+            .is_err());
+        assert!(document.page_mut().is_err(), "text and images draw here");
+        assert!(document.restore().is_err(), "no restore of the outer save");
+        document.abort_pattern();
+        assert!(document.page_mut().is_ok());
+        assert!(document.end_pattern().is_err());
+        for (bbox, x, y) in [
+            ((0.0, 0.0, 0.0, 10.0), 10.0, 10.0),
+            ((0.0, 0.0, 10.0, 10.0), 0.0, 10.0),
+            ((0.0, 0.0, 10.0, 10.0), 10.0, -5.0),
+            ((0.0, 0.0, 10.0, 10.0), f32::NAN, 5.0),
+            ((0.0, 0.0, 1000.0, 10.0), 1.0, 10.0),
+        ] {
+            assert!(
+                document.begin_pattern(bbox, x, y).is_err(),
+                "{bbox:?} {x} {y}"
+            );
+        }
+        assert!(document.set_fill(Paint::Pattern(0)).is_err());
     }
 
     #[test]

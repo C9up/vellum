@@ -108,17 +108,68 @@ impl Op {
     }
 }
 
-fn fill(spec: &FillSpec, paints: &PaintBook) -> Fill {
+/// The paint krilla takes. A tiling pattern is drawn into a stream of its
+/// own: one tile `x_step` by `y_step`, starting at the box's corner, with
+/// the drawing again for each neighbouring copy that reaches into it.
+fn paint(surface: &mut Surface, paint: Paint, resources: &Resources<'_>) -> krilla::paint::Paint {
+    let Paint::Pattern(index) = paint else {
+        return resources.paints.krilla(paint);
+    };
+    let Some(pattern) = resources.paints.patterns.get(index) else {
+        return resources.paints.krilla(Paint::BLACK);
+    };
+    let (x0, y0, x1, y1) = pattern.bbox;
+    let ((first_x, _), (first_y, _)) = pattern.reach();
+    let mut builder = surface.stream_builder();
+    {
+        let mut tile = builder.surface();
+        for column in first_x..=0 {
+            for row in first_y..=0 {
+                let shift = [
+                    1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    column as f32 * pattern.x_step - x0,
+                    row as f32 * pattern.y_step - y0,
+                ];
+                tile.push_transform(&krilla_transform(shift));
+                if let Ok(Some(clip)) = build_path(&[
+                    Segment::Move(x0, y0),
+                    Segment::Line(x1, y0),
+                    Segment::Line(x1, y1),
+                    Segment::Line(x0, y1),
+                    Segment::Close,
+                ]) {
+                    tile.push_clip_path(&clip, &FillRule::NonZero);
+                }
+                replay(&mut tile, &pattern.ops, resources, &[], &[]);
+                tile.pop();
+                tile.pop();
+            }
+        }
+        tile.finish();
+    }
+    krilla::paint::Pattern {
+        stream: builder.finish(),
+        transform: krilla_transform([1.0, 0.0, 0.0, 1.0, x0, y0]),
+        width: pattern.x_step,
+        height: pattern.y_step,
+    }
+    .into()
+}
+
+fn fill(surface: &mut Surface, spec: &FillSpec, resources: &Resources<'_>) -> Fill {
     Fill {
-        paint: paints.krilla(spec.paint),
+        paint: paint(surface, spec.paint, resources),
         opacity: NormalizedF32::new(spec.opacity).unwrap_or(NormalizedF32::ONE),
         rule: spec.rule,
     }
 }
 
-fn stroke(spec: &StrokeSpec, paints: &PaintBook) -> Stroke {
+fn stroke(surface: &mut Surface, spec: &StrokeSpec, resources: &Resources<'_>) -> Stroke {
     Stroke {
-        paint: paints.krilla(spec.paint),
+        paint: paint(surface, spec.paint, resources),
         width: spec.style.width,
         miter_limit: spec.style.miter_limit,
         line_cap: spec.style.cap,
@@ -219,7 +270,7 @@ pub fn replay(
 /// and the transform and the coordinates are each checked finite but their
 /// product is not.
 fn draw(surface: &mut Surface, op: &Op, resources: &Resources<'_>) {
-    let (fonts, paints) = (resources.fonts, resources.paints);
+    let fonts = resources.fonts;
     match op {
         Op::BeginMark(_) | Op::EndMark => {}
         Op::Svg { svg, size, ctm, .. } => {
@@ -304,8 +355,14 @@ fn draw(surface: &mut Surface, op: &Op, resources: &Resources<'_>) {
                 })
                 .collect();
             surface.push_transform(&krilla_transform(*ctm));
-            surface.set_fill(fill_spec.as_ref().map(|spec| fill(spec, paints)));
-            surface.set_stroke(stroke_spec.as_ref().map(|spec| stroke(spec, paints)));
+            let fill = fill_spec
+                .as_ref()
+                .map(|spec| fill(surface, spec, resources));
+            let stroke = stroke_spec
+                .as_ref()
+                .map(|spec| stroke(surface, spec, resources));
+            surface.set_fill(fill);
+            surface.set_stroke(stroke);
             surface.draw_glyphs(
                 Point::from_xy(origin.0, origin.1),
                 &glyphs,
@@ -339,8 +396,14 @@ fn draw(surface: &mut Surface, op: &Op, resources: &Resources<'_>) {
                 return;
             }
             surface.push_transform(&krilla_transform(*ctm));
-            surface.set_fill(fill_spec.as_ref().map(|spec| fill(spec, paints)));
-            surface.set_stroke(stroke_spec.as_ref().map(|spec| stroke(spec, paints)));
+            let fill = fill_spec
+                .as_ref()
+                .map(|spec| fill(surface, spec, resources));
+            let stroke = stroke_spec
+                .as_ref()
+                .map(|spec| stroke(surface, spec, resources));
+            surface.set_fill(fill);
+            surface.set_stroke(stroke);
             surface.draw_path(&path);
             surface.pop();
         }

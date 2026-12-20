@@ -110,6 +110,8 @@ pub enum Paint {
     Spot(usize),
     /// A gradient, by its index in the document.
     Gradient(usize),
+    /// A tiling pattern, by its index in the document.
+    Pattern(usize),
 }
 
 impl Paint {
@@ -248,10 +250,66 @@ impl Gradient {
     }
 }
 
-/// The document's gradients and spot colours, which paints refer to.
+/// A tiling pattern: a drawing repeated at a step. `bbox` is what one copy
+/// covers, `(x0, y0, x1, y1)`; copies sit `x_step` and `y_step` apart. The
+/// drawing is in the user space the pattern is painted in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    pub bbox: (f32, f32, f32, f32),
+    pub x_step: f32,
+    pub y_step: f32,
+    /// Paths only, each with the state it was drawn in.
+    pub ops: Vec<super::ops::Op>,
+}
+
+/// The most copies of the drawing one tile of a pattern holds: a box wider
+/// than its step is drawn again for each neighbour that reaches into the tile.
+pub const MAX_PATTERN_COPIES: usize = 64;
+
+impl Pattern {
+    pub fn check(&self) -> Result<(), ComposeError> {
+        let (x0, y0, x1, y1) = self.bbox;
+        let invalid = |message: &str| Err(ComposeError::new("INVALID_OPTIONS", message));
+        if ![x0, y0, x1, y1, self.x_step, self.y_step]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return invalid("a pattern's box and steps must be finite numbers");
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return invalid("a pattern's box must have a positive width and height");
+        }
+        if self.x_step <= 0.0 || self.y_step <= 0.0 {
+            return invalid("a pattern's steps must be above 0");
+        }
+        if self.copies() > MAX_PATTERN_COPIES {
+            return invalid("a pattern's box is too many steps wide or tall");
+        }
+        Ok(())
+    }
+
+    /// `(first, last)` offsets, in steps, of the copies that reach into the
+    /// tile `[x0, x0 + x_step) x [y0, y0 + y_step)`.
+    pub fn reach(&self) -> ((i64, i64), (i64, i64)) {
+        let (x0, y0, x1, y1) = self.bbox;
+        let first = |size: f32, step: f32| -((size / step).ceil() as i64 - 1).max(0);
+        (
+            (first(x1 - x0, self.x_step), 0),
+            (first(y1 - y0, self.y_step), 0),
+        )
+    }
+
+    fn copies(&self) -> usize {
+        let ((x, _), (y, _)) = self.reach();
+        (1 - x) as usize * (1 - y) as usize
+    }
+}
+
+/// The document's gradients, patterns and spot colours, which paints refer to.
 #[derive(Debug, Default)]
 pub struct PaintBook {
     pub gradients: Vec<Gradient>,
+    pub patterns: Vec<Pattern>,
     pub spots: Vec<SpotColour>,
 }
 
@@ -275,6 +333,8 @@ impl PaintBook {
                 Some(gradient) => gradient.krilla(),
                 None => Colour::Rgb(0, 0, 0).krilla().into(),
             },
+            // A pattern needs the surface it is drawn on: see `ops`.
+            Paint::Pattern(_) => Colour::Rgb(0, 0, 0).krilla().into(),
         }
     }
 }

@@ -53,6 +53,7 @@ export {
 	PdfGradient,
 	PdfLinearGradient,
 	PdfPage,
+	PdfPattern,
 	PdfRadialGradient,
 	toBytes,
 } from "./document/PdfDocument.js";
