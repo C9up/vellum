@@ -270,3 +270,162 @@ horizontal_scaling	0	72	147.894	trente jours à compter de leur date d'émission
 horizontal_scaling	0	72	160.542	délai, les prix peuvent être révisés en fonction de l'évolution 
 horizontal_scaling	0	72	173.191	du coût des matériaux et de la main-d'œuvre.
 horizontal_scaling	end	72	185.84	1
+justify	justified	0.528	300
+justify	0	72	72	Les présentes conditions générales régissent l'ensemble des 
+justify	justified	5.659	300
+justify	0	72	84.649	prestations fournies par l'entreprise à ses clients, qu'il 
+justify	justified	1.549	300
+justify	0	72	97.298	s'agisse de travaux de rénovation, d'installations neuves ou 
+justify	justified	4.299	300
+justify	0	72	109.947	d'interventions de dépannage. Toute commande implique 
+justify	justified	7.563	300
+justify	0	72	122.596	l'acceptation sans réserve des conditions ci-après, à 
+justify	justified	1.696	300
+justify	0	72	135.245	l'exclusion de tout autre document. Les devis sont valables 
+justify	justified	2.398	300
+justify	0	72	147.894	trente jours à compter de leur date d'émission ; passé ce 
+justify	justified	1.1	300
+justify	0	72	160.542	délai, les prix peuvent être révisés en fonction de l'évolution 
+justify	0	72	173.191	du coût des matériaux et de la main-d'œuvre.
+justify	end	72	185.84	1
+justify_paragraphs	justified	0.528	300
+justify_paragraphs	0	72	72	Les présentes conditions générales régissent l'ensemble des 
+justify_paragraphs	justified	5.659	300
+justify_paragraphs	0	72	84.649	prestations fournies par l'entreprise à ses clients, qu'il 
+justify_paragraphs	0	72	97.298	s'agisse de travaux de rénovati
+justify_paragraphs	justified	7.667	300
+justify_paragraphs	0	72	109.947	ses clients, qu'il s'agisse de travaux de rénovation, 
+justify_paragraphs	justified	6.076	300
+justify_paragraphs	0	72	122.596	d'installations neuves ou d'interventions de dépannage. 
+justify_paragraphs	0	72	135.245	Toute commande implique l'acceptation sans réserve
+justify_paragraphs	justified	5.278	300
+justify_paragraphs	0	72	147.894	épannage. Toute commande implique l'acceptation sans 
+justify_paragraphs	justified	2.156	300
+justify_paragraphs	0	72	160.542	réserve des conditions ci-après, à l'exclusion de tout autre 
+justify_paragraphs	0	72	173.191	document. Les de
+justify_paragraphs	end	72	185.84	1
+justify_continued	justified	1.824	250
+justify_continued	0	72	72	Montant total de la prestation, hors taxes et hors 
+justify_continued	0	72	84.649	frais de déplacement : 
+justify_continued	0	183.284	84.649	1 200,00 CHF
+justify_continued	justified	22.529	70.235
+justify_continued	0	251.765	84.649	 payable à 
+justify_continued	justified	4.18	250
+justify_continued	0	72	97.298	trente jours net, sans escompte ni retenue de 
+justify_continued	0	72	109.947	garantie.
+justify_continued	end	72	122.596	1
+column_gap_default	0	72	72	Les présentes conditions générales régissent 
+column_gap_default	0	72	82.349	l'ensemble des prestations fournies par 
+column_gap_default	0	72	92.698	l'entreprise à ses clients, qu'il s'agisse de 
+column_gap_default	0	72	103.047	travaux de rénovation, d'installations neuves 
+column_gap_default	0	72	113.396	ou d'interventions de dépannage. Toute 
+column_gap_default	0	72	123.746	commande implique l'acceptation sans réserve 
+column_gap_default	0	72	134.095	des conditions ci-après, à l'exclusion de tout 
+column_gap_default	0	72	144.444	autre document. Les devis sont valables trente 
+column_gap_default	0	72	154.793	jours à compter de leur date d'émission ; passé 
+column_gap_default	0	72	165.142	ce délai, les prix peuvent être révisés en 
+column_gap_default	0	72	175.491	fonction de l'évolution du coût des matériaux et 
+column_gap_default	0	281	72	de la main-d'œuvre. Les présentes conditions 
+column_gap_default	0	281	82.349	générales régissent l'ensemble des prestations 
+column_gap_default	0	281	92.698	fournies par l'entreprise à ses clients, qu'il 
+column_gap_default	0	281	103.047	s'agisse de travaux de rénovation, 
+column_gap_default	0	281	113.396	d'installations neuves ou d'interventions de 
+column_gap_default	0	281	123.746	dépannage. Toute commande implique 
+column_gap_default	0	281	134.095	l'acceptation sans réserve des conditions ci-
+column_gap_default	0	281	144.444	après, à l'exclusion de tout autre document. 
+column_gap_default	0	281	154.793	Les devis sont valables trente jours à compter 
+column_gap_default	0	281	165.142	de leur date d'émission ; passé ce délai, les 
+column_gap_default	0	281	175.491	prix peuvent être révisés en fonction de 
+column_gap_default	end	72	185.84	1
+ellipsis_true	0	72	72	Les présentes conditions générales 
+ellipsis_true	0	72	84.649	régissent l'ensemble des prestations 
+ellipsis_true	0	72	97.298	fournies par l'entreprise à ses clients, 
+ellipsis_true	0	72	109.947	qu'il s'agisse de travaux de rénovation,…
+ellipsis_true	end	72	122.596	1
+indent_all_lines	0	92	72	Les présentes conditions générales régissent l'ensemble 
+indent_all_lines	0	92	84.649	des prestations fournies par l'entreprise à ses clients, 
+indent_all_lines	0	92	97.298	qu'il s'agisse de travaux de rénovation, d'installations 
+indent_all_lines	0	92	109.947	neuves ou d'interventions de dépannage. Toute 
+indent_all_lines	0	92	122.596	commande implique l'acceptation sans réserve des 
+indent_all_lines	0	92	135.245	conditions ci-après, à l'exclusion de tout autre document. 
+indent_all_lines	0	92	147.894	Les devis sont valables trente jours à compter de leur 
+indent_all_lines	0	92	160.542	date d'émission ; passé ce délai, les prix peuvent être 
+indent_all_lines	0	92	173.191	révisés en fonction de l'évolution du coût des matériaux 
+indent_all_lines	0	92	185.84	et de la main-d'œuvre.
+indent_all_lines	0	92	198.489	Seconde ligne du paragraphe, assez longue pour être 
+indent_all_lines	0	92	211.138	coupée.
+indent_all_lines	end	72	223.787	1
+soft_hyphen_break	0	72	72	Les installa-
+soft_hyphen_break	0	72	84.649	tions 
+soft_hyphen_break	0	72	97.298	électriques 
+soft_hyphen_break	0	72	109.947	sont 
+soft_hyphen_break	0	72	122.596	conformes
+soft_hyphen_break	end	72	135.245	1
+line_break_false	0	72	72	Première partie
+line_break_false	0	147.195	72	 et la suite
+line_break_false	0	197.334	72	 jusqu'au bout de la ligne qui ne coupe pas même quand elle 
+line_break_false	0	197.334	84.649	dépasse largement la marge droite de la page
+line_break_false	end	197.334	97.298	1
+line_break_false_width	0	72	72	Une ligne qui 
+line_break_false_width	0	72	84.649	dépasse sa largeur 
+line_break_false_width	0	72	97.298	sans être coupée
+line_break_false_width	0	72	110	 puis la suite
+line_break_false_width	end	72	122.649	1
+feature_ligatures	0	72	72	office affluent fifille
+feature_ligatures	glyphs	19
+feature_ligatures	end	72	101.256	1
+feature_smcp	0	72	72	Office Total
+feature_smcp	end	72	101.256	1	161.112
+feature_smcp_off	0	72	72	Office Total
+feature_smcp_off	end	72	101.256	1	143.352
+baseline_values	0	72	59.326	Base alphabetic
+baseline_values	0	72	102	Base top
+baseline_values	0	72	116.359	Base bottom
+baseline_values	0	72	154.18	Base middle
+baseline_values	0	72	189.465	Base hanging
+baseline_values	0	72	215.663	Base mathematical
+baseline_values	0	72	236.359	Base ideographic
+baseline_values	0	72	273.024	Base svg-middle
+baseline_values	0	72	304.18	Base svg-central
+baseline_values	0	72	325.326	Base 4
+baseline_values	0	72	362.326	Base -3
+baseline_values	end	72	388.099	1
+rotation	ctm	0	-1	1	0	-100	500
+rotation	0	200	300	Texte tourné de 90°
+rotation	ctm	0.866	-0.5	0.5	0.866	-173.205	153.59
+rotation	0	200	400	Texte tourné de 30°
+rotation	end	200	413.799	1
+oblique	ctm	1	0	-0.25	1	20.716	0
+oblique	0	72	72	Penché par défaut
+oblique	ctm	1	0	-0.364	1	40.351	0
+oblique	0	72	100	Penché de 20°
+oblique	ctm	1	0	-0.364	1	48.83	0
+oblique	0	72	123.297	Penché et relevé
+oblique	end	72	143.799	1
+underline_strike	rule	72	81.555	128.536	0.5
+underline_strike	0	72	72	Petit souligné 
+underline_strike	rule	72	120.344	207.645	2
+underline_strike	rule	72	111.172	207.645	2
+underline_strike	0	72	100	Souligné barré 
+underline_strike	rule	72	159.551	169.275	3
+underline_strike	0	72	140	Grand
+underline_strike	rule	226.456	214.641	372	1
+underline_strike	0	226.456	200	Aligné à droite souligné
+underline_strike	end	72	216.099	1
+link_rectangles	link	72	72	80.713	13.406
+link_rectangles	0	72	72	Un lien externe
+link_rectangles	link	72	100	98.063	13.406
+link_rectangles	0	72	100	Vers la destination
+link_rectangles	link	72	130	142.09	13.406
+link_rectangles	0	72	130	Un lien sur un paragraphe 
+link_rectangles	link	72	143.799	142.758	13.406
+link_rectangles	0	72	143.799	qui est coupé en plusieurs 
+link_rectangles	link	72	157.598	117.404	13.406
+link_rectangles	0	72	157.598	lignes dans la largeur 
+link_rectangles	link	72	171.396	40.043	13.406
+link_rectangles	0	72	171.396	donnée
+link_rectangles	dest	72	250	cible
+link_rectangles	0	72	250	Cible
+link_rectangles	link	203.991	280	36.018	13.406
+link_rectangles	0	203.991	280	Centré
+link_rectangles	end	72	293.799	1

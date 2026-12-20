@@ -44,3 +44,15 @@ Where pdfkit 0.20.2 puts each line of text in a set of layouts — wrapping,
 alignment, page and column breaks, continued text, ellipsis, soft hyphens,
 words wider than the line — with Liberation Sans. The layout tests replay
 each one and must land on the same lines at the same positions.
+
+It is recorded with `scripts/record-pdfkit-text.mjs`, which wraps pdfkit's
+`_fragment` and writes one row per drawn fragment. pdfkit is not a
+dependency: install it anywhere (`npm install pdfkit@0.20.2`) and pass its
+directory, then append the output for the scenarios you add:
+
+    node scripts/record-pdfkit-text.mjs path/to/node_modules/pdfkit [scenario...]
+
+Besides the fragment rows, a scenario can carry `rule` (underline and strike),
+`link`, `dest`, `ctm` (the matrix of a rotated or oblique line), `glyphs`
+(glyphs drawn, for OpenType features) and `justified` (the word spacing
+pdfkit stretches a line by) rows; the header of the script lists them.

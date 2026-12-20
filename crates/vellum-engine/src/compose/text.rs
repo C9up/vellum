@@ -1688,6 +1688,7 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/pdfkit-text.tsv");
     const ARABIC: &[u8] = include_bytes!("../../tests/fixtures/NotoSansArabic-Subset.ttf");
+    const MONTSERRAT: &[u8] = include_bytes!("../../tests/fixtures/Montserrat-Bold-Subset.otf");
 
     #[derive(Debug, Clone, PartialEq)]
     struct Fragment {
@@ -1703,6 +1704,19 @@ mod tests {
         circles: Vec<(f32, f32, f32)>,
         end: (f32, f32, usize),
         result: Option<f32>,
+        /// `(x1, y, x2, width)` of each underline or strike-through.
+        rules: Vec<[f32; 4]>,
+        /// `(x, y, width, height)` of each link or goTo.
+        links: Vec<[f32; 4]>,
+        /// `(x, y)` of each named destination, with its name.
+        destinations: Vec<(String, f32, f32)>,
+        /// The matrix each rotated or skewed fragment is drawn under.
+        matrices: Vec<[f32; 6]>,
+        /// The glyphs pdfkit encodes a text into.
+        glyphs: Option<usize>,
+        /// For each fragment, the word spacing and the width pdfkit stretched
+        /// it to, when it stretched it.
+        justified: Vec<Option<(f32, f32)>>,
     }
 
     fn expected(name: &str) -> Expected {
@@ -1710,25 +1724,48 @@ mod tests {
         let mut circles = Vec::new();
         let mut end = None;
         let mut result = None;
+        let mut rules = Vec::new();
+        let mut links = Vec::new();
+        let mut destinations = Vec::new();
+        let mut matrices = Vec::new();
+        let mut glyphs = None;
+        let mut justified = Vec::new();
+        let mut stretched = None;
         for line in FIXTURE.lines().filter(|line| !line.starts_with('#')) {
             let fields: Vec<&str> = line.splitn(6, '\t').collect();
             if fields[0] != name {
                 continue;
             }
             let number = |index: usize| fields[index].parse::<f32>().unwrap();
-            if fields[1] == "circle" {
-                circles.push((number(2), number(3), number(4)));
-            } else if fields[1] == "end" {
-                end = Some((number(2), number(3), fields[4].parse().unwrap()));
-                result = fields.get(5).map(|value| value.parse().unwrap());
-            } else {
-                let text = line.splitn(5, '\t').nth(4).unwrap().to_string();
-                fragments.push(Fragment {
-                    page: fields[1].parse().unwrap(),
-                    text,
-                    x: number(2),
-                    y: number(3),
-                });
+            match fields[1] {
+                "circle" => circles.push((number(2), number(3), number(4))),
+                "rule" => rules.push([number(2), number(3), number(4), number(5)]),
+                "link" => links.push([number(2), number(3), number(4), number(5)]),
+                "dest" => destinations.push((fields[4].to_string(), number(2), number(3))),
+                "ctm" => {
+                    let values: Vec<f32> = line
+                        .split('\t')
+                        .skip(2)
+                        .map(|value| value.parse().unwrap())
+                        .collect();
+                    matrices.push(values.try_into().unwrap());
+                }
+                "glyphs" => glyphs = Some(fields[2].parse().unwrap()),
+                "justified" => stretched = Some((number(2), number(3))),
+                "end" => {
+                    end = Some((number(2), number(3), fields[4].parse().unwrap()));
+                    result = fields.get(5).map(|value| value.parse().unwrap());
+                }
+                _ => {
+                    let text = line.splitn(5, '\t').nth(4).unwrap().to_string();
+                    fragments.push(Fragment {
+                        page: fields[1].parse().unwrap(),
+                        text,
+                        x: number(2),
+                        y: number(3),
+                    });
+                    justified.push(stretched.take());
+                }
             }
         }
         Expected {
@@ -1736,6 +1773,12 @@ mod tests {
             circles,
             end: end.unwrap_or_else(|| panic!("no scenario {name}")),
             result,
+            rules,
+            links,
+            destinations,
+            matrices,
+            glyphs,
+            justified,
         }
     }
 
@@ -2764,5 +2807,562 @@ mod tests {
             "the last line is not stretched: {}",
             last[0]
         );
+    }
+    /// pdfkit slices its strings by UTF-16 unit; these are all in the BMP.
+    fn slice(text: &str, from: usize, to: usize) -> String {
+        text.chars().skip(from).take(to - from).collect()
+    }
+
+    /// For each fragment drawn: its font, size, text and the points its
+    /// glyphs advance, word spacing included.
+    fn advances(document: &Composer) -> Vec<(usize, f32, String, f32)> {
+        let mut out = Vec::new();
+        for contents in &document.pages {
+            for op in &contents.ops {
+                if let Op::Glyphs {
+                    font,
+                    size,
+                    text,
+                    glyphs,
+                    ..
+                } = op
+                {
+                    let total: f32 = glyphs.iter().map(|glyph| glyph.advance).sum();
+                    out.push((*font, *size, text.clone(), total / 1000.0 * size));
+                }
+            }
+        }
+        out
+    }
+
+    /// Each line pdfkit stretches to its width is stretched here to the same
+    /// width, and the ones it leaves alone (a paragraph's last line, the
+    /// pieces of a line a bold word cuts) are left alone.
+    fn assert_stretched(name: &str, document: &Composer) {
+        let expected = expected(name);
+        let drawn = advances(document);
+        assert_eq!(drawn.len(), expected.justified.len(), "{name}: fragments");
+        assert!(
+            expected.justified.iter().any(Option::is_some)
+                && expected.justified.iter().any(Option::is_none),
+            "{name}: pdfkit stretches some lines and not others"
+        );
+        for ((font, size, text, advance), stretch) in drawn.iter().zip(&expected.justified) {
+            let face = &document.fonts[*font];
+            match stretch {
+                Some((spacing, width)) => {
+                    // The last word carries its spacing past the line's end.
+                    let space = face.width(" ", *size, &[]).unwrap();
+                    assert!(
+                        (advance - spacing - space - width).abs() < 0.05,
+                        "{name}: {text:?} spans {} of the {width} pdfkit stretches it to",
+                        advance - spacing - space
+                    );
+                }
+                None => {
+                    let natural = face.width(text, *size, &[]).unwrap();
+                    assert!(
+                        (advance - natural).abs() < 0.05,
+                        "{name}: {text:?} is stretched to {advance}, pdfkit leaves it at {natural}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn justified_lines_are_stretched_where_pdfkit_stretches_them() {
+        let justified = TextOptions {
+            width: Some(300.0),
+            align: Align::Justify,
+            ..defaults()
+        };
+        let mut document = document();
+        document.set_font_size(11.0).unwrap();
+        text(&mut document, FR, Some((72.0, 72.0)), justified.clone());
+        assert_layout("justify", &document);
+        assert_stretched("justify", &document);
+
+        // Each paragraph ends on a line left as it is, not only the text.
+        let mut document = self::document();
+        document.set_font_size(11.0).unwrap();
+        let paragraphs = format!(
+            "{}\n{}\n{}",
+            slice(FR, 0, 150),
+            slice(FR, 100, 260),
+            slice(FR, 200, 330)
+        );
+        text(&mut document, &paragraphs, Some((72.0, 72.0)), justified);
+        assert_layout("justify_paragraphs", &document);
+        assert_stretched("justify_paragraphs", &document);
+    }
+
+    #[test]
+    fn a_bold_word_in_a_justified_sentence_is_cut_and_aligned_like_the_rest() {
+        let mut document = document();
+        let sans = document.font.unwrap();
+        let bold = document.load_font(bold(), None, None).unwrap();
+        document.set_font_size(11.0).unwrap();
+        let justified = TextOptions {
+            width: Some(250.0),
+            align: Align::Justify,
+            continued: true,
+            ..defaults()
+        };
+        text(
+            &mut document,
+            "Montant total de la prestation, hors taxes et hors frais de déplacement : ",
+            Some((72.0, 72.0)),
+            justified.clone(),
+        );
+        document.set_font(bold).unwrap();
+        text(&mut document, "1 200,00 CHF", None, justified.clone());
+        document.set_font(sans).unwrap();
+        text(
+            &mut document,
+            " payable à trente jours net, sans escompte ni retenue de garantie.",
+            None,
+            TextOptions {
+                continued: false,
+                ..justified
+            },
+        );
+        assert_layout("justify_continued", &document);
+        assert_stretched("justify_continued", &document);
+    }
+
+    #[test]
+    fn columns_are_eighteen_points_apart_unless_told_otherwise() {
+        assert_eq!(defaults().column_gap, 18.0);
+        let mut document = document();
+        document.set_font_size(9.0).unwrap();
+        text(
+            &mut document,
+            &format!("{FR} {FR}"),
+            Some((72.0, 72.0)),
+            TextOptions {
+                width: Some(400.0),
+                columns: 2,
+                height: Some(120.0),
+                ..defaults()
+            },
+        );
+        assert_layout("column_gap_default", &document);
+    }
+
+    #[test]
+    fn an_ellipsis_of_true_is_the_ellipsis_character() {
+        // The TypeScript side resolves `true` to this before it gets here.
+        let mut document = document();
+        document.set_font_size(11.0).unwrap();
+        text(
+            &mut document,
+            FR,
+            Some((72.0, 72.0)),
+            TextOptions {
+                width: Some(200.0),
+                height: Some(60.0),
+                ellipsis: Some("…".into()),
+                ..defaults()
+            },
+        );
+        assert_layout("ellipsis_true", &document);
+    }
+
+    #[test]
+    fn indent_all_lines_indents_every_line_of_every_paragraph() {
+        let mut document = document();
+        document.set_font_size(11.0).unwrap();
+        text(
+            &mut document,
+            &format!("{FR}\nSeconde ligne du paragraphe, assez longue pour être coupée."),
+            Some((72.0, 72.0)),
+            TextOptions {
+                width: Some(300.0),
+                indent: Some(20.0),
+                indent_all_lines: true,
+                ..defaults()
+            },
+        );
+        assert_layout("indent_all_lines", &document);
+    }
+
+    #[test]
+    fn a_soft_hyphen_at_the_break_is_drawn() {
+        let mut document = document();
+        document.set_font_size(11.0).unwrap();
+        text(
+            &mut document,
+            "Les installa\u{00AD}tions électriques sont conformes",
+            Some((72.0, 72.0)),
+            TextOptions {
+                width: Some(62.0),
+                ..defaults()
+            },
+        );
+        assert_layout("soft_hyphen_break", &document);
+        let lines: Vec<String> = fragments(&document)
+            .into_iter()
+            .map(|fragment| fragment.text)
+            .collect();
+        assert_eq!(lines[0], "Les installa-", "a visible hyphen ends the line");
+        assert_eq!(lines[1], "tions ");
+    }
+
+    #[test]
+    fn without_line_breaks_the_cursor_moves_along_the_line() {
+        let mut document = document();
+        document.set_font_size(11.0).unwrap();
+        unwrapped(&mut document, "Première partie", 72.0, 72.0);
+        document.text(" et la suite", &defaults()).unwrap();
+        // Back to wrapping, from where the cursor stopped.
+        text(
+            &mut document,
+            " jusqu'au bout de la ligne qui ne coupe pas même quand elle dépasse largement la marge droite de la page",
+            None,
+            defaults(),
+        );
+        assert_layout("line_break_false", &document);
+    }
+
+    #[test]
+    fn features_change_the_glyphs_pdfkit_changes() {
+        let font = |document: &mut Composer| {
+            let font = document.load_font(MONTSERRAT.to_vec(), None, None).unwrap();
+            document.set_font(font).unwrap();
+            document.set_font_size(24.0).unwrap();
+        };
+        let smcp = parse_features(&["smcp".to_string()]).unwrap();
+        for (name, features) in [("feature_smcp", &smcp[..]), ("feature_smcp_off", &[][..])] {
+            let mut document = document();
+            font(&mut document);
+            let options = TextOptions {
+                features: (!features.is_empty()).then(|| vec!["smcp".to_string()]),
+                ..defaults()
+            };
+            text(&mut document, "Office Total", Some((72.0, 72.0)), options);
+            assert_layout(name, &document);
+            let width = document
+                .width_of_string("Office Total", 0.0, 100.0, features)
+                .unwrap();
+            let pdfkit = expected(name).result.unwrap();
+            assert!(
+                (width - pdfkit).abs() < 0.01,
+                "{name}: {width} against pdfkit's {pdfkit}"
+            );
+        }
+
+        // Ligatures are on by default: "ffi" is one glyph, as pdfkit shapes it.
+        let mut document = self::document();
+        font(&mut document);
+        text(
+            &mut document,
+            "office affluent fifille",
+            Some((72.0, 72.0)),
+            defaults(),
+        );
+        assert_layout("feature_ligatures", &document);
+        let Some(Op::Glyphs { glyphs, .. }) = document.pages[0].ops.first() else {
+            panic!("the line is drawn");
+        };
+        assert_eq!(Some(glyphs.len()), expected("feature_ligatures").glyphs);
+        assert!(glyphs.len() < "office affluent fifille".chars().count());
+    }
+
+    #[test]
+    fn every_baseline_puts_the_text_where_pdfkit_puts_it() {
+        let baselines = [
+            Baseline::Alphabetic,
+            Baseline::Top,
+            Baseline::Bottom,
+            Baseline::Middle,
+            Baseline::Hanging,
+            Baseline::Mathematical,
+            Baseline::Bottom, // ideographic
+            Baseline::SvgMiddle,
+            Baseline::Middle, // svg-central
+            Baseline::Offset(4.0),
+            Baseline::Offset(-3.0),
+        ];
+        let mut document = document();
+        document.set_font_size(14.0).unwrap();
+        for (index, baseline) in baselines.iter().enumerate() {
+            let label = match baseline {
+                Baseline::Offset(offset) => format!("{offset}"),
+                _ => [
+                    "alphabetic",
+                    "top",
+                    "bottom",
+                    "middle",
+                    "hanging",
+                    "mathematical",
+                    "ideographic",
+                    "svg-middle",
+                    "svg-central",
+                ][index]
+                    .to_string(),
+            };
+            text(
+                &mut document,
+                &format!("Base {label}"),
+                Some((72.0, 72.0 + index as f32 * 30.0)),
+                TextOptions {
+                    baseline: *baseline,
+                    ..defaults()
+                },
+            );
+        }
+        assert_layout("baseline_values", &document);
+    }
+
+    #[test]
+    fn rotation_and_oblique_place_the_glyphs_under_pdfkits_matrix() {
+        let close = |ours: Matrix, theirs: [f32; 6], what: &str| {
+            for (index, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+                assert!(
+                    (ours - theirs).abs() < 0.01,
+                    "{what}: {ours:?} against pdfkit's {theirs:?} at {index}"
+                );
+            }
+        };
+        let mut document = document();
+        text(
+            &mut document,
+            "Texte tourné de 90°",
+            Some((200.0, 300.0)),
+            TextOptions {
+                rotation: 90.0,
+                ..defaults()
+            },
+        );
+        text(
+            &mut document,
+            "Texte tourné de 30°",
+            Some((200.0, 400.0)),
+            TextOptions {
+                rotation: 30.0,
+                ..defaults()
+            },
+        );
+        assert_layout("rotation", &document);
+        let pdfkit = expected("rotation");
+        for (ours, theirs) in glyph_ctms(&document).into_iter().zip(&pdfkit.matrices) {
+            close(ours, *theirs, "rotation");
+        }
+
+        let mut document = self::document();
+        let skew = |degrees: f32| -degrees.to_radians().tan();
+        for (label, at, options) in [
+            (
+                "Penché par défaut",
+                (72.0, 72.0),
+                TextOptions {
+                    oblique: Some(-0.25),
+                    ..defaults()
+                },
+            ),
+            (
+                "Penché de 20°",
+                (72.0, 100.0),
+                TextOptions {
+                    oblique: Some(skew(20.0)),
+                    ..defaults()
+                },
+            ),
+            (
+                "Penché et relevé",
+                (72.0, 130.0),
+                TextOptions {
+                    oblique: Some(skew(20.0)),
+                    baseline: Baseline::Middle,
+                    ..defaults()
+                },
+            ),
+        ] {
+            text(&mut document, label, Some(at), options);
+        }
+        assert_layout("oblique", &document);
+        let pdfkit = expected("oblique");
+        assert_eq!(pdfkit.matrices.len(), 3);
+        for (ours, theirs) in glyph_ctms(&document).into_iter().zip(&pdfkit.matrices) {
+            close(ours, *theirs, "oblique");
+        }
+    }
+
+    #[test]
+    fn underlines_and_strikes_are_drawn_where_and_as_thick_as_pdfkit_draws_them() {
+        let mut document = document();
+        document.set_font_size(9.0).unwrap();
+        text(
+            &mut document,
+            "Petit souligné ",
+            Some((72.0, 72.0)),
+            TextOptions {
+                underline: true,
+                ..defaults()
+            },
+        );
+        document.set_font_size(20.0).unwrap();
+        text(
+            &mut document,
+            "Souligné barré ",
+            Some((72.0, 100.0)),
+            TextOptions {
+                underline: true,
+                strike: true,
+                ..defaults()
+            },
+        );
+        document.set_font_size(35.0).unwrap();
+        text(
+            &mut document,
+            "Grand",
+            Some((72.0, 140.0)),
+            TextOptions {
+                strike: true,
+                ..defaults()
+            },
+        );
+        document.set_font_size(14.0).unwrap();
+        text(
+            &mut document,
+            "Aligné à droite souligné",
+            Some((72.0, 200.0)),
+            TextOptions {
+                width: Some(300.0),
+                align: Align::Right,
+                underline: true,
+                ..defaults()
+            },
+        );
+        assert_layout("underline_strike", &document);
+        let rules: Vec<[f32; 4]> = document.pages[0]
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Path {
+                    segments,
+                    stroke: Some(stroke),
+                    ..
+                } => match &segments[..] {
+                    [Segment::Move(x1, y), Segment::Line(x2, _)] => {
+                        Some([*x1, *y, *x2, stroke.style.width])
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let theirs = expected("underline_strike").rules;
+        assert_eq!(rules.len(), theirs.len(), "{rules:?} against {theirs:?}");
+        // pdfkit draws a decoration over the space a line ends on; here it
+        // stops at the last word. Each rule, with the size and the spaces
+        // that end its line.
+        let ends = [
+            (9.0, 1.0),
+            (20.0, 1.0),
+            (20.0, 1.0),
+            (35.0, 0.0),
+            (14.0, 0.0),
+        ];
+        let face = &document.fonts[document.font.unwrap()];
+        for ((ours, theirs), (size, spaces)) in rules.iter().zip(&theirs).zip(ends) {
+            let trailing = spaces * face.width(" ", size, &[]).unwrap();
+            let theirs = [theirs[0], theirs[1], theirs[2] - trailing, theirs[3]];
+            for (ours, theirs) in ours.iter().zip(theirs) {
+                assert!(
+                    (ours - theirs).abs() < 0.01,
+                    "{rules:?} against pdfkit's {theirs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn links_and_destinations_cover_the_text_as_pdfkit_places_them() {
+        let mut document = document();
+        let uri = |url: &str| Some(LinkTarget::Uri(url.into()));
+        text(
+            &mut document,
+            "Un lien externe",
+            Some((72.0, 72.0)),
+            TextOptions {
+                link: uri("https://example.com/"),
+                ..defaults()
+            },
+        );
+        text(
+            &mut document,
+            "Vers la destination",
+            Some((72.0, 100.0)),
+            TextOptions {
+                go_to: Some("cible".into()),
+                ..defaults()
+            },
+        );
+        text(
+            &mut document,
+            "Un lien sur un paragraphe qui est coupé en plusieurs lignes dans la largeur donnée",
+            Some((72.0, 130.0)),
+            TextOptions {
+                width: Some(150.0),
+                link: uri("https://example.com/long"),
+                ..defaults()
+            },
+        );
+        text(
+            &mut document,
+            "Cible",
+            Some((72.0, 250.0)),
+            TextOptions {
+                destination: Some("cible".into()),
+                ..defaults()
+            },
+        );
+        text(
+            &mut document,
+            "Centré",
+            Some((72.0, 280.0)),
+            TextOptions {
+                width: Some(300.0),
+                align: Align::Center,
+                link: uri("https://example.com/centre"),
+                ..defaults()
+            },
+        );
+        assert_layout("link_rectangles", &document);
+        let expected = expected("link_rectangles");
+        let links = &document.pages[0].links;
+        assert_eq!(links.len(), expected.links.len());
+        // Likewise a link stops at the last word of its line, where pdfkit's
+        // covers the space after it.
+        let face = &document.fonts[document.font.unwrap()];
+        let space = face.width(" ", 12.0, &[]).unwrap();
+        let lines: Vec<String> = fragments(&document)
+            .into_iter()
+            .map(|fragment| fragment.text)
+            .filter(|text| text != "Cible")
+            .collect();
+        for ((link, theirs), line) in links.iter().zip(&expected.links).zip(&lines) {
+            let spaces = (line.len() - line.trim_end().len()) as f32;
+            let ours = [
+                link.left,
+                link.top,
+                link.right - link.left,
+                link.bottom - link.top,
+            ];
+            let theirs = [theirs[0], theirs[1], theirs[2] - spaces * space, theirs[3]];
+            for (ours, theirs) in ours.iter().zip(theirs) {
+                assert!(
+                    (ours - theirs).abs() < 0.01,
+                    "a link at {ours:?}, pdfkit's at {theirs:?}"
+                );
+            }
+        }
+        assert_eq!(document.destinations.len(), 1);
+        let point = &document.destinations[0];
+        let (name, x, y) = &expected.destinations[0];
+        assert_eq!(&point.name, name);
+        assert!((point.x - x).abs() < 0.01 && (point.y - y).abs() < 0.01);
     }
 }
