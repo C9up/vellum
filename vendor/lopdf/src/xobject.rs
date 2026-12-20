@@ -30,9 +30,9 @@ pub fn form(boundingbox: Vec<f32>, matrix: Vec<f32>, content: Vec<u8>) -> Stream
     dict.set("Subtype", Object::Name(b"Form".to_vec()));
     dict.set(
         "BBox",
-        Object::Array(boundingbox.into_iter().map(Object::Real).collect()),
+        Object::Array(boundingbox.into_iter().map(Object::from).collect()),
     );
-    dict.set("Matrix", Object::Array(matrix.into_iter().map(Object::Real).collect()));
+    dict.set("Matrix", Object::Array(matrix.into_iter().map(Object::from).collect()));
     let mut xobject = Stream::new(dict, content);
     // Ignore any compression error.
     let _ = xobject.compress();
@@ -208,8 +208,6 @@ fn embed_supported_color_type() -> Result<()> {
     for img_path in img_paths {
         let img = image::open(&img_path)?;
         let (width, height) = img.dimensions();
-        let color_type = img.color();
-        println!("Image: {img_path:?}, width: {width}, height: {height}, color type: {color_type:?}");
 
         let image_stream = xobject::image(img_path)?;
 

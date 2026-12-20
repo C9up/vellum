@@ -1,6 +1,7 @@
 #[cfg(not(feature = "async"))]
 mod sync_tests {
-    use lopdf::{Document, LoadOptions, Object};
+    use lopdf::{Document, Error, LoadOptions, Object, ParseError};
+    use std::assert_matches;
     use std::fs::File;
 
     #[test]
@@ -9,6 +10,7 @@ mod sync_tests {
         assert!(opts.password.is_none());
         assert!(opts.filter.is_none());
         assert!(!opts.strict);
+        assert_eq!(opts.max_decompressed_size, Some(lopdf::DEFAULT_MAX_DECOMPRESSED_SIZE));
     }
 
     #[test]
@@ -17,6 +19,7 @@ mod sync_tests {
         assert_eq!(opts.password.as_deref(), Some("secret"));
         assert!(opts.filter.is_none());
         assert!(!opts.strict);
+        assert_eq!(opts.max_decompressed_size, Some(lopdf::DEFAULT_MAX_DECOMPRESSED_SIZE));
     }
 
     #[test]
@@ -120,17 +123,57 @@ mod sync_tests {
         }
     }
 
+    /// `assets/encrypted.pdf` opens with an empty user password. Its embedded files are top-level
+    /// streams and its fonts sit in object streams, so the filter has to run on both.
     #[test]
-    fn load_with_options_strict_false_loads_normally() {
-        let doc = Document::load_with_options(
-            "assets/example.pdf",
-            LoadOptions {
-                strict: false,
-                ..Default::default()
-            },
+    fn load_with_options_filter_on_encrypted_pdf() {
+        fn has_type(obj: &Object, name: &[u8]) -> bool {
+            let dict = match obj {
+                Object::Dictionary(dict) => dict,
+                Object::Stream(stream) => &stream.dict,
+                _ => return false,
+            };
+            dict.has_type(name)
+        }
+
+        fn drop_fonts_and_embedded_files(id: (u32, u16), obj: &mut Object) -> Option<((u32, u16), Object)> {
+            if has_type(obj, b"Font") || has_type(obj, b"EmbeddedFile") {
+                None
+            } else {
+                Some((id, obj.clone()))
+            }
+        }
+
+        let count = |doc: &Document, name: &[u8]| doc.objects.values().filter(|o| has_type(o, name)).count();
+
+        let full = Document::load("assets/encrypted.pdf").unwrap();
+        assert!(count(&full, b"Font") > 0, "encrypted.pdf should have fonts");
+        assert!(
+            count(&full, b"EmbeddedFile") > 0,
+            "encrypted.pdf should have embedded files"
+        );
+
+        let filtered = Document::load_with_options(
+            "assets/encrypted.pdf",
+            LoadOptions::with_filter(drop_fonts_and_embedded_files),
         )
         .unwrap();
-        assert_eq!(doc.version, "1.5");
+        assert!(filtered.encryption_state.is_some());
+        assert_eq!(
+            count(&filtered, b"Font"),
+            0,
+            "filter should drop fonts in object streams"
+        );
+        assert_eq!(
+            count(&filtered, b"EmbeddedFile"),
+            0,
+            "filter should drop top-level streams"
+        );
+        assert_eq!(
+            filtered.get_pages().len(),
+            1,
+            "objects the filter keeps should still load"
+        );
     }
 
     #[test]
@@ -182,37 +225,26 @@ mod sync_tests {
         assert!(result.is_err());
     }
 
+    /// The header is only rejected in strict mode: a buffer with binary bytes
+    /// on the header line parses its header leniently, and fails later because
+    /// the rest is not a real PDF.
     #[test]
-    fn strict_rejects_binary_bytes_on_header_line() {
-        // Minimal PDF-like buffer with binary bytes on the header line.
-        // Strict mode should reject this with InvalidFileHeader.
+    fn strict_decides_whether_binary_bytes_on_the_header_line_are_rejected() {
         let buf = b"%PDF-1.3 \xb0\x9f\x92\x9c\r%%EOF\r";
-        let result = Document::load_mem_with_options(
+
+        let strict = Document::load_mem_with_options(
             buf,
             LoadOptions {
                 strict: true,
                 ..Default::default()
             },
         );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("invalid file header"),
-            "expected InvalidFileHeader, got: {err}"
-        );
-    }
+        assert_matches!(strict.unwrap_err(), Error::Parse(ParseError::InvalidFileHeader));
 
-    #[test]
-    fn lenient_accepts_binary_bytes_on_header_line() {
-        // Same buffer, but lenient (default) mode should parse the header
-        // successfully (it will fail later because the rest isn't a real PDF,
-        // but the header itself should be accepted).
-        let buf = b"%PDF-1.3 \xb0\x9f\x92\x9c\r%%EOF\r";
-        let result = Document::load_mem_with_options(buf, LoadOptions::default());
-        // The error should NOT be InvalidFileHeader — the header parsed fine.
-        if let Err(e) = &result {
+        if let Err(error) = Document::load_mem_with_options(buf, LoadOptions::default()) {
             assert!(
-                !e.to_string().contains("invalid file header"),
-                "lenient mode should accept binary bytes on header line, got: {e}"
+                !error.to_string().contains("invalid file header"),
+                "lenient mode should accept binary bytes on header line, got: {error}"
             );
         }
     }

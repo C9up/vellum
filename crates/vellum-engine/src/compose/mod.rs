@@ -853,7 +853,7 @@ impl Composer {
                 .get_object_mut(page_id)
                 .and_then(|object| object.as_dict_mut())
             {
-                page.set("UserUnit", Object::Real(unit));
+                page.set("UserUnit", crate::real(unit));
             }
         }
         if self.settings.display_title {

@@ -8,8 +8,8 @@
 //!
 //! A caller loading an untrusted document opens a [`LoadBudget`] on its
 //! thread. Every object or cross-reference stream inflated charges its bytes
-//! against one total, and every object the parser builds — an array element,
-//! a dictionary value, a cross-reference entry — charges one against a count.
+//! against one total, and every object the parser builds - an array element,
+//! a dictionary value, a cross-reference entry - charges one against a count.
 //! Once either runs out, decoding and parsing refuse, and the budget says why.
 //! Without one, nothing is limited, as upstream.
 //!
@@ -62,18 +62,30 @@ impl Drop for LoadBudget {
     }
 }
 
+/// Whether a [`LoadBudget`] is open on this thread.
+pub(crate) fn is_open() -> bool {
+    STATE.with(|cell| cell.get().is_some())
+}
+
 /// Charge one parsed object; `false` once the count is spent.
 pub(crate) fn charge_object() -> bool {
+    charge_objects(1)
+}
+
+/// Charge `count` parsed objects at once; `false`, with nothing left, if the
+/// count does not cover them.
+pub(crate) fn charge_objects(count: u64) -> bool {
     STATE.with(|cell| {
         let Some(mut state) = cell.get() else {
             return true;
         };
-        if state.objects_left == 0 {
+        if state.objects_left < count.max(1) {
+            state.objects_left = 0;
             state.objects_exhausted = true;
             cell.set(Some(state));
             return false;
         }
-        state.objects_left -= 1;
+        state.objects_left -= count;
         cell.set(Some(state));
         true
     })

@@ -23,6 +23,25 @@ pub enum XrefType {
     CrossReferenceTable,
 }
 
+/// How lenient loading repaired cross-reference data that it could not read as written.
+///
+/// Loading reports it in [`Document::xref_recovery`](crate::Document::xref_recovery) and
+/// [`PdfMetadata::xref_recovery`](crate::PdfMetadata::xref_recovery). Strict loading never
+/// repairs and fails instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum XrefRecovery {
+    /// A `startxref`, `/Prev` or `/XRefStm` offset did not point at a cross-reference
+    /// section, and a section found nearby was used instead.
+    OffsetCorrected,
+    /// The table was rebuilt by scanning the file for indirect objects: the cross-reference
+    /// data could not be read, the catalog or the root of the page tree did not load from it,
+    /// or [`LoadOptions::force_reconstruct`](crate::LoadOptions::force_reconstruct) asked for
+    /// it. Objects may be missing or come from an older revision. When no trailer survives,
+    /// the trailer names only the newest catalog found as `/Root`.
+    Reconstructed,
+}
+
 #[derive(Debug, Clone)]
 pub enum XrefEntry {
     Free, // TODO add generation number
@@ -60,6 +79,18 @@ impl Xref {
     pub fn merge(&mut self, xref: Xref) {
         for (id, entry) in xref.entries {
             self.entries.entry(id).or_insert(entry);
+        }
+    }
+
+    /// Add the entries of the cross-reference stream that a hybrid-reference file's table
+    /// names with `/XRefStm`. They replace the table's free entries, which hide the objects
+    /// in object streams from readers that only understand tables.
+    pub fn merge_hybrid(&mut self, xref: Xref) {
+        for (id, entry) in xref.entries {
+            match self.entries.get(&id) {
+                Some(XrefEntry::Normal { .. } | XrefEntry::Compressed { .. }) => {}
+                _ => self.insert(id, entry),
+            }
         }
     }
 

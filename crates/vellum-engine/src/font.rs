@@ -138,7 +138,7 @@ fn widths(metrics: &GlyphMetrics, kept: &[(u16, u16)], units_per_em: f32) -> Vec
             let advance = metrics
                 .advance_width(skrifa::GlyphId::from(*old))
                 .unwrap_or(0.0);
-            Object::Real(advance * 1000.0 / units_per_em)
+            crate::real(advance * 1000.0 / units_per_em)
         })
         .collect();
 
@@ -208,15 +208,15 @@ pub(crate) fn embed(document: &mut Document, data: &[u8], text: &str) -> Result<
         "FontName" => Object::Name(name.as_bytes().to_vec()),
         "Flags" => flags,
         "FontBBox" => vec![
-            Object::Real(bounds.x_min * scale),
-            Object::Real(bounds.y_min * scale),
-            Object::Real(bounds.x_max * scale),
-            Object::Real(bounds.y_max * scale),
+            crate::real(bounds.x_min * scale),
+            crate::real(bounds.y_min * scale),
+            crate::real(bounds.x_max * scale),
+            crate::real(bounds.y_max * scale),
         ],
-        "ItalicAngle" => Object::Real(metrics.italic_angle),
-        "Ascent" => Object::Real(metrics.ascent * scale),
-        "Descent" => Object::Real(metrics.descent * scale),
-        "CapHeight" => Object::Real(metrics.cap_height.unwrap_or(metrics.ascent) * scale),
+        "ItalicAngle" => crate::real(metrics.italic_angle),
+        "Ascent" => crate::real(metrics.ascent * scale),
+        "Descent" => crate::real(metrics.descent * scale),
+        "CapHeight" => crate::real(metrics.cap_height.unwrap_or(metrics.ascent) * scale),
         // No table carries the vertical stem width; readers only use it to
         // choose a substitute, and this is the conventional stand-in.
         "StemV" => 80,

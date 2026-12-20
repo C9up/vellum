@@ -672,10 +672,13 @@ mod tests {
             inspect(&prepared.document).expect("it parses").version,
             before
         );
+        // lopdf 0.46 stopped writing a second file header into an incremental
+        // update (ISO 32000-1, 7.5.6): the version is the document's own, and
+        // a second `%PDF-` would make the revision look like another file.
         let revision = String::from_utf8_lossy(&prepared.document[source.len()..]).to_string();
         assert!(
-            revision.contains(&format!("%PDF-{before}")),
-            "the revision header should match, got {:?}",
+            !revision.contains("%PDF-"),
+            "the revision should not carry a file header, got {:?}",
             &revision[..40.min(revision.len())]
         );
     }

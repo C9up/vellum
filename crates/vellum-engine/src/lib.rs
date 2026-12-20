@@ -35,6 +35,13 @@ mod trust;
 mod verify;
 mod write;
 
+/// A PDF real from an `f32`. lopdf holds reals as `f64` and writes every digit
+/// of one, so widening would print `0.1` as `0.10000000149011612`; going
+/// through the shortest decimal of the `f32` writes what the value says.
+pub(crate) fn real(value: f32) -> lopdf::Object {
+    lopdf::Object::Real(value.to_string().parse().unwrap_or(f64::from(value)))
+}
+
 pub use cms::sign_cms;
 pub use edit::{merge, rotate, select_pages, split};
 pub use fill::{fill_form, FieldValue};

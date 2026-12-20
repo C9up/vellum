@@ -428,7 +428,7 @@ fn text_appearance(
         dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
-            "BBox" => vec![0.into(), 0.into(), Object::Real(width), Object::Real(height)],
+            "BBox" => vec![0.into(), 0.into(), crate::real(width), crate::real(height)],
             // The stream carries its own font rather than referencing the
             // form's /DR, which a document is free to leave incomplete.
             "Resources" => dictionary! {

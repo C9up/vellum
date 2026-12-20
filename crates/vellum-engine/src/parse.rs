@@ -12,7 +12,7 @@
 
 use lopdf::budget::LoadBudget;
 use lopdf::xref::XrefEntry;
-use lopdf::{Document, LoadOptions, Reader};
+use lopdf::{Document, LoadOptions};
 
 /// The most every object and cross-reference stream of one document may
 /// inflate to while it is parsed, together. They hold dictionaries and
@@ -79,16 +79,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Document, String> {
 /// ceiling: the Info dictionary may sit in an object stream.
 pub(crate) fn parse_metadata(bytes: &[u8]) -> Result<lopdf::PdfMetadata, String> {
     let budget = LoadBudget::open(MAX_OBJECT_STREAM_BYTES, MAX_PARSED_OBJECTS);
-    let metadata = Reader {
-        buffer: bytes,
-        document: Document::new(),
-        encryption_state: None,
-        raw_objects: Default::default(),
-        password: None,
-        strict: false,
-        max_decompressed_size: Some(MAX_OBJECT_STREAM_BYTES),
-    }
-    .read_metadata();
+    // The budget lowers the per-stream limit of the default load options to
+    // what is left of the whole, so no reader of our own is built here.
+    let metadata = Document::load_metadata_mem(bytes);
     if budget.objects_exhausted() {
         return Err(format!(
             "cannot read PDF metadata: it holds more than {MAX_PARSED_OBJECTS} objects"

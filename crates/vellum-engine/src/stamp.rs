@@ -324,7 +324,7 @@ pub fn stamp_image(pdf: &[u8], image: &[u8], options: &StampOptions) -> Result<V
     let state_id = (options.opacity < 1.0).then(|| {
         document.add_object(dictionary! {
             "Type" => "ExtGState",
-            "ca" => Object::Real(options.opacity),
+            "ca" => crate::real(options.opacity),
         })
     });
 

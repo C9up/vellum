@@ -429,7 +429,7 @@ impl Composer {
             Object::Array(
                 [red, green, blue]
                     .iter()
-                    .map(|component| Object::Real(f32::from(*component) / 255.0))
+                    .map(|component| crate::real(f32::from(*component) / 255.0))
                     .collect(),
             )
         };
@@ -465,10 +465,10 @@ impl Composer {
         dictionary.set(
             "Rect",
             Object::Array(vec![
-                Object::Real(left),
-                Object::Real(height - bottom),
-                Object::Real(right),
-                Object::Real(height - top),
+                crate::real(left),
+                crate::real(height - bottom),
+                crate::real(right),
+                crate::real(height - top),
             ]),
         );
         if let Some(&page_id) = pages.get(&(page as u32 + 1)) {
@@ -700,10 +700,10 @@ fn appearance_stream(content: &[u8], width: f32, height: f32, font: Option<Objec
     dictionary.set(
         "BBox",
         Object::Array(vec![
-            Object::Real(0.0),
-            Object::Real(0.0),
-            Object::Real(width),
-            Object::Real(height),
+            crate::real(0.0),
+            crate::real(0.0),
+            crate::real(width),
+            crate::real(height),
         ]),
     );
     if let Some(font) = font {

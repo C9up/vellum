@@ -1,20 +1,17 @@
-//! Tests for bounded stream decompression (decompression-bomb handling).
+//! Bounded stream decompression (decompression-bomb handling). Covers the unbounded API and
+//! the bounded one (`decompressed_content_with_limit`, `decompress_to_writer`,
+//! `LoadOptions::max_decompressed_size`) for nested filters and `Document::load`.
 //!
-//! By default `Stream::decompressed_content` is unbounded, so a small compressed
-//! stream can inflate to an arbitrarily large output (a decompression bomb).
-//! These tests cover both the unbounded behavior and the bounded API
-//! (`decompressed_content_with_limit`, `decompress_to_writer`, and
-//! `LoadOptions::max_decompressed_size`) that rejects oversized output,
-//! including nested filters and streams decoded during `Document::load`.
-//!
-//! Bombs are built by streaming zeros through the compressor, so the test
-//! process itself never allocates the full (large) plaintext.
+//! Bombs stream zeros through the compressor, so the process never allocates the plaintext.
 
-use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use std::io::Write;
 
-use lopdf::{DecompressError, Dictionary, Document, Error, LoadOptions, Object, ObjectId, ObjectStream, Stream};
+use lopdf::{
+    DEFAULT_MAX_DECOMPRESSED_SIZE, DecompressError, Dictionary, Document, Error, LoadOptions, Object, ObjectId,
+    ObjectStream, Stream,
+};
 
 const MIB: usize = 1024 * 1024;
 
@@ -109,7 +106,7 @@ fn legit_stream_decompresses_under_limit() {
     let stream = flate_stream(zlib_compress(&payload));
 
     let output = stream
-        .decompressed_content_with_limit(1 * MIB)
+        .decompressed_content_with_limit(MIB)
         .expect("stream under the limit should decode");
     assert_eq!(output, payload);
 }
@@ -120,7 +117,7 @@ fn custom_limit_is_enforced() {
     let stream = flate_stream(flate_bomb(2 * MIB));
 
     // Limit below the output size: rejected.
-    assert_limit_err(stream.decompressed_content_with_limit(1 * MIB), 1 * MIB);
+    assert_limit_err(stream.decompressed_content_with_limit(MIB), MIB);
 
     // Limit above the output size: decoded in full.
     let output = stream
@@ -157,9 +154,16 @@ fn decompress_to_writer_bounds_output() {
         Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
             assert_eq!(limit, 4 * MIB);
         }
-        other => panic!("expected MemoryLimitExceeded, got {:?}", other.map(|n| format!("Ok({n})"))),
+        other => panic!(
+            "expected MemoryLimitExceeded, got {:?}",
+            other.map(|n| format!("Ok({n})"))
+        ),
     }
-    assert!(sink.is_empty(), "sink should be untouched on rejection, got {} bytes", sink.len());
+    assert!(
+        sink.is_empty(),
+        "sink should be untouched on rejection, got {} bytes",
+        sink.len()
+    );
 }
 
 // Object streams and cross-reference streams are decompressed while the document
@@ -205,9 +209,41 @@ fn load_time_xref_stream_bomb_is_rejected_with_limit() {
     }
 }
 
-// Page content is decompressed on demand by `Document::get_page_content` (and
-// thus `extract_text`), which is unbounded. `get_page_content_with_limit` bounds
-// the whole concatenated page content to a caller-supplied budget.
+/// `Document::load_mem` uses `LoadOptions::default()`, which bounds decompression, so
+/// an xref-stream bomb just over the default limit is rejected without any opt-in.
+#[test]
+fn load_time_xref_stream_bomb_is_rejected_by_default() {
+    let pdf = xref_stream_bomb_pdf(&flate_bomb(DEFAULT_MAX_DECOMPRESSED_SIZE + MIB));
+
+    match Document::load_mem(&pdf) {
+        Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+            assert_eq!(limit, DEFAULT_MAX_DECOMPRESSED_SIZE);
+        }
+        Err(other) => panic!("expected MemoryLimitExceeded during default load, got {other:?}"),
+        Ok(_) => panic!("bomb PDF loaded without hitting the default decompression limit"),
+    }
+}
+
+/// The standalone `decode_xref_stream` helper applies the same default bound.
+#[test]
+fn decode_xref_stream_rejects_bomb_by_default() {
+    let mut stream = flate_stream(flate_bomb(DEFAULT_MAX_DECOMPRESSED_SIZE + MIB));
+    stream.dict.set("Type", "XRef");
+    stream.dict.set("Size", 1i64);
+    stream
+        .dict
+        .set("W", vec![Object::from(1i64), Object::from(1i64), Object::from(1i64)]);
+
+    match lopdf::xref::decode_xref_stream(stream).map(|_| ()) {
+        Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+            assert_eq!(limit, DEFAULT_MAX_DECOMPRESSED_SIZE);
+        }
+        other => panic!("expected MemoryLimitExceeded, got {other:?}"),
+    }
+}
+
+// `get_page_content_with_limit` bounds the whole concatenated page content, unlike
+// the per-stream-unbounded `get_page_content`.
 
 /// Build a single-page document whose `/Contents` is the given streams, and
 /// return the document plus the page's object id. No page tree / fonts, so this
@@ -299,9 +335,9 @@ fn object_stream_bomb_is_rejected_with_limit() {
     dict.set("N", 1i64);
     dict.set("First", 0i64);
     dict.set("Filter", "FlateDecode");
-    let mut stream = Stream::new(dict, flate_bomb(64 * MIB));
+    let stream = Stream::new(dict, flate_bomb(64 * MIB));
 
-    match ObjectStream::new_with_limit(&mut stream, Some(4 * MIB)) {
+    match ObjectStream::new_with_limit(&stream, Some(4 * MIB)) {
         Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
             assert_eq!(limit, 4 * MIB);
         }

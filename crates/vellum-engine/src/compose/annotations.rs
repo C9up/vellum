@@ -413,10 +413,10 @@ impl Composer {
     ) -> Result<Dictionary, ComposeError> {
         let [left, top, right, bottom] = annotation.rect;
         let rect = vec![
-            Object::Real(left),
-            Object::Real(height - bottom),
-            Object::Real(right),
-            Object::Real(height - top),
+            crate::real(left),
+            crate::real(height - bottom),
+            crate::real(right),
+            crate::real(height - top),
         ];
         let mut dictionary = Dictionary::new();
         dictionary.set("Type", Object::Name(b"Annot".to_vec()));
@@ -432,7 +432,7 @@ impl Composer {
                 Object::Array(
                     [red, green, blue]
                         .iter()
-                        .map(|component| Object::Real(f32::from(*component) / 255.0))
+                        .map(|component| crate::real(f32::from(*component) / 255.0))
                         .collect(),
                 ),
             );
@@ -450,7 +450,7 @@ impl Composer {
                     height - bottom,
                 ]
                 .iter()
-                .map(|value| Object::Real(*value))
+                .map(|value| crate::real(*value))
                 .collect(),
             )
         };
@@ -475,10 +475,10 @@ impl Composer {
                 dictionary.set(
                     "L",
                     Object::Array(vec![
-                        Object::Real(from.0),
-                        Object::Real(height - from.1),
-                        Object::Real(to.0),
-                        Object::Real(height - to.1),
+                        crate::real(from.0),
+                        crate::real(height - from.1),
+                        crate::real(to.0),
+                        crate::real(height - to.1),
                     ]),
                 );
                 b"Line"
@@ -526,9 +526,9 @@ impl Composer {
                 .get(point.page)
                 .map_or(0.0, |page| page.setup.height);
             let flip = |value: Option<f32>| {
-                value.map_or(Object::Null, |value| Object::Real(height - value))
+                value.map_or(Object::Null, |value| crate::real(height - value))
             };
-            let x = |value: Option<f32>| value.map_or(Object::Null, Object::Real);
+            let x = |value: Option<f32>| value.map_or(Object::Null, crate::real);
             let mut array = vec![Object::Reference(page_id)];
             match *fit {
                 Fit::Fit => array.push(Object::Name(b"Fit".to_vec())),
@@ -539,10 +539,10 @@ impl Composer {
                 Fit::FitBV(left) => array.extend([Object::Name(b"FitBV".to_vec()), x(left)]),
                 Fit::FitR([left, top, right, bottom]) => array.extend([
                     Object::Name(b"FitR".to_vec()),
-                    Object::Real(left),
-                    Object::Real(height - bottom),
-                    Object::Real(right),
-                    Object::Real(height - top),
+                    crate::real(left),
+                    crate::real(height - bottom),
+                    crate::real(right),
+                    crate::real(height - top),
                 ]),
             }
             replace_named_destination(document, name, Object::Array(array)).map_err(failed)?;

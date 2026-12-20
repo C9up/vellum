@@ -8,7 +8,7 @@ exclude = ["vendor"]
 # modes end the process or pin a worker rather than return an error: a stack
 # overflow and an allocation failure are not panics, so no `catch_unwind`
 # nets them, and an endless interpretation cannot be cancelled. Each crate
-# below is its published source (hayro 0.10.0, lopdf 0.44.0), unchanged except
+# below is its published source (hayro 0.10.0, lopdf 0.48.0), unchanged except
 # where a comment marked `vellum:` says why:
 #
 # - hayro-syntax: `budget` holds per-thread limits on decoded bytes and on

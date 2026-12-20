@@ -1,8 +1,8 @@
-use lopdf::{Document, Object, ObjectStream, SaveOptions, Stream, dictionary};
+use lopdf::{Document, Error, Object, ObjectStream, SaveOptions, Stream, dictionary};
 
 #[test]
 fn test_object_stream_parse_empty() {
-    let mut stream = Stream::new(
+    let stream = Stream::new(
         dictionary! {
             "Type" => "ObjStm",
             "N" => 0,
@@ -11,8 +11,66 @@ fn test_object_stream_parse_empty() {
         vec![],
     );
 
-    let obj_stream = ObjectStream::new(&mut stream).unwrap();
+    let obj_stream = ObjectStream::new(&stream).unwrap();
     assert_eq!(obj_stream.objects.len(), 0);
+}
+
+#[test]
+fn test_object_stream_parse_preserves_encoded_content() {
+    let decoded = b"1 0 << /Kind /ArchiveEntry /Padding (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) >>";
+    let mut stream = Stream::new(
+        dictionary! {
+            "Type" => "ObjStm",
+            "N" => 1,
+            "First" => 4,
+        },
+        decoded.to_vec(),
+    );
+    stream.compress().unwrap();
+    let encoded = stream.content.clone();
+
+    let object_stream = ObjectStream::new_with_limit(&stream, Some(decoded.len())).unwrap();
+
+    assert!(object_stream.objects.contains_key(&(1, 0)));
+    assert_eq!(stream.content, encoded);
+    assert_eq!(stream.dict.get(b"Filter").unwrap().as_name().unwrap(), b"FlateDecode");
+}
+
+#[test]
+fn test_object_stream_parse_reports_unsupported_filters_without_mutating_input() {
+    let encoded = b"1 0 << >>".to_vec();
+    let stream = Stream::new(
+        dictionary! {
+            "Type" => "ObjStm",
+            "N" => 1,
+            "First" => 4,
+            "Filter" => "DCTDecode",
+        },
+        encoded.clone(),
+    );
+
+    let result = ObjectStream::new(&stream);
+
+    assert!(matches!(result, Err(Error::Unimplemented("decompression algorithms"))));
+    assert_eq!(stream.content, encoded);
+    assert_eq!(stream.dict.get(b"Filter").unwrap().as_name().unwrap(), b"DCTDecode");
+}
+
+#[test]
+fn test_object_stream_parse_with_empty_filter_array() {
+    let stream = Stream::new(
+        dictionary! {
+            "Type" => "ObjStm",
+            "N" => 1,
+            "First" => 4,
+            "Filter" => Object::Array(vec![]),
+        },
+        b"1 0 42".to_vec(),
+    );
+
+    let object_stream = ObjectStream::new(&stream).unwrap();
+
+    assert_eq!(object_stream.objects.get(&(1, 0)), Some(&Object::Integer(42)));
 }
 
 #[test]
@@ -76,7 +134,7 @@ fn test_save_options_with_object_streams() {
         use_object_streams: true,
         use_xref_streams: false,
         linearize: false,
-        object_stream_config: Default::default(),
+        ..Default::default()
     };
 
     let mut buffer = Vec::new();
@@ -126,7 +184,7 @@ fn test_save_options_without_object_streams() {
         use_object_streams: false,
         use_xref_streams: false,
         linearize: false,
-        object_stream_config: Default::default(),
+        ..Default::default()
     };
 
     let mut buffer = Vec::new();
@@ -421,4 +479,44 @@ fn test_loads_catalog_from_later_generated_object_stream() {
         .catalog()
         .expect("catalog should remain reachable from a later generated object stream");
     assert_eq!(loaded.get_pages().len(), 1);
+}
+
+/// An object stream listing `members` in order, each an integer object.
+fn object_stream_of(members: &[(u32, i64)]) -> Stream {
+    let mut offsets = String::new();
+    let mut body = String::new();
+    for (number, value) in members {
+        offsets.push_str(&format!("{number} {} ", body.len()));
+        body.push_str(&format!("{value} "));
+    }
+    let first = offsets.len();
+    Stream::new(
+        dictionary! {
+            "Type" => "ObjStm",
+            "N" => members.len() as i64,
+            "First" => first as i64,
+        },
+        (offsets + &body).into_bytes(),
+    )
+}
+
+#[test]
+fn test_object_stream_parse_reads_small_and_large_streams_alike() {
+    // With the rayon feature, a few members are read on the calling thread and
+    // many on rayon's pool. Either way every member is read, and an object
+    // listed twice keeps its later entry.
+    for count in [4, 300] {
+        let mut members: Vec<(u32, i64)> = (1..=count).map(|number| (number, i64::from(number) * 10)).collect();
+        members.push((1, -1));
+        let object_stream = ObjectStream::new(&object_stream_of(&members)).unwrap();
+
+        assert_eq!(object_stream.objects.len(), count as usize);
+        assert_eq!(object_stream.objects[&(1, 0)], Object::Integer(-1));
+        for number in 2..=count {
+            assert_eq!(
+                object_stream.objects[&(number, 0)],
+                Object::Integer(i64::from(number) * 10)
+            );
+        }
+    }
 }
