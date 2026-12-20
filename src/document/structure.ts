@@ -138,6 +138,20 @@ export class PdfStructureElement {
 				"Structure element added to more than one parent",
 			]);
 		}
+		// pdfkit only refuses a second parent, so `a.add(b); b.add(a)` (or
+		// `a.add(a)`) makes a cycle that end() and the flattening then follow
+		// until the stack overflows. The walk is as long as the tree is deep.
+		for (
+			let ancestor: PdfStructureElement | undefined = parent;
+			ancestor !== undefined;
+			ancestor = ancestor.#parent
+		) {
+			if (ancestor === this) {
+				throw new E_VELLUM_INVALID_STRUCTURE([
+					"Structure element added inside itself",
+				]);
+			}
+		}
 		this.#parent = parent;
 	}
 

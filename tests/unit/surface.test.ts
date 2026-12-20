@@ -207,3 +207,23 @@ describe("the generation API, every call of it", () => {
 		expect(text).toContain("Nettoyage");
 	});
 });
+
+describe("structure elements", () => {
+	it("refuses an element added inside itself, directly or through a child", () => {
+		const doc = new PdfDocument({ tagged: true });
+		const section = doc.struct("Sect");
+		const paragraph = doc.struct("P");
+		section.add(paragraph);
+		expect(() => paragraph.add(section)).toThrow(
+			expect.objectContaining({ code: "E_VELLUM_INVALID_STRUCTURE" }),
+		);
+		const alone = doc.struct("P");
+		expect(() => alone.add(alone)).toThrow(
+			expect.objectContaining({ code: "E_VELLUM_INVALID_STRUCTURE" }),
+		);
+		// Refused before anything changed: the tree still ends and attaches.
+		section.end();
+		doc.addStructure(section);
+		expect(section.isAttached).toBe(true);
+	});
+});
