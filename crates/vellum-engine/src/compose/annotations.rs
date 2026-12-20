@@ -157,6 +157,16 @@ impl Composer {
         {
             return Ok(index);
         }
+        if self
+            .attachments
+            .iter()
+            .any(|known| known.name == attachment.name)
+        {
+            return Err(invalid(format!(
+                "two files are embedded under the name {:?}",
+                attachment.name
+            )));
+        }
         if self.attachments.len() >= MAX_EXTRAS {
             return Err(invalid(format!(
                 "a document takes at most {MAX_EXTRAS} files"

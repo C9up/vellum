@@ -65,8 +65,15 @@ describe("PdfDocument — embedded files", () => {
 		);
 		const twice = new PdfDocument();
 		twice.file(Buffer.from("a"), { name: "same.txt" });
-		twice.file(Buffer.from("b"), { name: "same.txt" });
-		expect(() => twice.end()).toThrow(/two files/);
+		expect(() => twice.file(Buffer.from("b"), { name: "same.txt" })).toThrow(
+			/two files are embedded under the name "same.txt"/,
+		);
+		expect(() => twice.file(Buffer.from("b"), { name: "same.txt" })).toThrow(
+			expect.objectContaining({ code: "E_VELLUM_INVALID_OPTIONS" }),
+		);
+		// the document is still usable, and the first file is kept
+		twice.file(Buffer.from("c"), { name: "other.txt" });
+		expect(() => twice.end()).not.toThrow();
 	});
 
 	it("carries an XML alternative in PDF/A-3, and not in PDF/A-2", async () => {

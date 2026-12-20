@@ -1867,6 +1867,10 @@ export class PdfDocument extends Readable {
 	/**
 	 * pdfkit's `file`: embed a file in the document. The options given are
 	 * left as they are; pdfkit writes the name and relationship into them.
+	 *
+	 * Two files under one name are refused here, at the call, with
+	 * `E_VELLUM_INVALID_OPTIONS`. pdfkit takes both and the name tree keeps
+	 * the last one, silently dropping the first from `/EmbeddedFiles`.
 	 */
 	file(src: FileSource, options: FileOptions = {}): PdfFileSpec {
 		const bytes = readSource(src);
