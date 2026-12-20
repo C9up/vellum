@@ -371,18 +371,37 @@ describe("text options: the page", () => {
 		]);
 	});
 
-	it("draws a `lineBreak: false` text on one line even when it is given a width", async () => {
-		// pdfkit still wraps at the width it is given (recorded in
-		// `line_break_false_width`); vellum does what the option says.
+	it("wraps and aligns a `lineBreak: false` text at the width it is given, as pdfkit does", async () => {
 		const doc = document();
 		doc.fontSize(11);
 		doc.text("Une ligne qui dépasse sa largeur sans être coupée", 72, 72, {
 			width: 100,
 			lineBreak: false,
 		});
+		doc.text(" puis la suite", 72, 110, { width: 100 });
+		const pdfkit = recorded("line_break_false_width");
 		const drawn = runs(readObjects(await bytesOf(doc)));
-		expect(drawn).toHaveLength(1);
-		expect(recorded("line_break_false_width").lines.length).toBeGreaterThan(3);
+		expect(drawn.map((run) => [run.x, run.y - ASCENDER * 11])).toEqual(
+			pdfkit.lines.map((line) => [
+				expect.closeTo(line.x, 2),
+				expect.closeTo(line.y, 2),
+			]),
+		);
+		expect(doc.y).toBeCloseTo(Number(pdfkit.end[1]), 2);
+
+		// The width places the line, as it does without `lineBreak`.
+		const centred = document();
+		centred.fontSize(11);
+		centred.text("Titre", 72, 72, {
+			width: 200,
+			align: "center",
+			lineBreak: false,
+		});
+		const [title] = runs(readObjects(await bytesOf(centred)));
+		expect(title?.x).toBeCloseTo(
+			72 + 100 - centred.widthOfString("Titre") / 2,
+			2,
+		);
 	});
 });
 

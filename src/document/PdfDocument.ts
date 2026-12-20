@@ -292,7 +292,11 @@ export interface TextOptions {
 	width?: number;
 	/** Where the text stops: no page break past it. */
 	height?: number;
-	/** `false` draws each line as given, moving `x` along. */
+	/**
+	 * `false`: the margin gives no width, so without a `width` each line is
+	 * drawn as given, moving `x` along. A `width` given still wraps and
+	 * aligns, as in pdfkit.
+	 */
 	lineBreak?: boolean;
 	/**
 	 * Default: left for a left-to-right paragraph, right for a right-to-left
@@ -575,14 +579,14 @@ export type FillRule = "even-odd" | "evenodd" | "non-zero" | "nonzero";
 
 const FILL_RULE = /^(even-?odd|non-?zero)$/;
 
-function isFillRule(value: unknown): value is FillRule {
-	return typeof value === "string" && FILL_RULE.test(value);
-}
-
 function isUncolouredPattern(
 	colour: Colour,
 ): colour is readonly [PdfPattern, ColourValue] {
 	return Array.isArray(colour) && colour[0] instanceof PdfPattern;
+}
+
+function isFillRule(value: unknown): value is FillRule {
+	return typeof value === "string" && FILL_RULE.test(value);
 }
 
 export interface OutlineOptions {
@@ -1232,18 +1236,20 @@ export class PdfDocument extends Readable {
 		}
 		if (typeof x === "number") this.x = x;
 		if (y !== undefined) this.y = y;
-		if (options.lineBreak !== false) {
-			if (options.width === undefined) {
-				const page = this.page;
-				options.width = page.width - this.x - page.margins.right;
-			}
+		// As in pdfkit, `lineBreak: false` only keeps the margin from giving
+		// the width: a width given still wraps, aligns and justifies.
+		if (options.lineBreak !== false && options.width === undefined) {
+			const page = this.page;
+			options.width = page.width - this.x - page.margins.right;
+		}
+		if (options.width !== undefined) {
 			options.width = Math.max(options.width, 0);
 		}
 		const baseline = options.baseline;
 		return {
 			options,
 			native: {
-				width: options.lineBreak === false ? undefined : options.width,
+				width: options.width,
 				height: options.height,
 				align: options.align,
 				lineGap: options.lineGap,
@@ -1557,12 +1563,6 @@ export class PdfDocument extends Readable {
 		if (colour instanceof PdfPattern) {
 			return { kind: "pattern", handle: colour.handle };
 		}
-		return paintOf(colour, this.#spots);
-	}
-
-	fillColor(colour: Colour, opacity?: number): this {
-		const paint = this.#paintInput(colour);
-		compose(() => this.#native.setFillPaint(paint));
 		if (isUncolouredPattern(colour)) {
 			const [pattern, tint] = colour;
 			return {
@@ -1571,6 +1571,12 @@ export class PdfDocument extends Readable {
 				values: plainColour(tint).values,
 			};
 		}
+		return paintOf(colour, this.#spots);
+	}
+
+	fillColor(colour: Colour, opacity?: number): this {
+		const paint = this.#paintInput(colour);
+		compose(() => this.#native.setFillPaint(paint));
 		if (opacity !== undefined) this.fillOpacity(opacity);
 		return this;
 	}

@@ -3069,6 +3069,46 @@ mod tests {
         assert!(glyphs.len() < "office affluent fifille".chars().count());
     }
 
+    /// Word by word, a kerning pair between a space and a letter is lost, as
+    /// pdfkit loses it; with `features`, the line is shaped as one run and
+    /// keeps it, as pdfkit does.
+    #[test]
+    fn features_keep_the_kerning_around_spaces() {
+        let drawn = |features: Option<Vec<String>>| {
+            let mut document = document();
+            document.set_font_size(100.0).unwrap();
+            let options = TextOptions {
+                features,
+                ..defaults()
+            };
+            text(&mut document, "T A", Some((72.0, 72.0)), options);
+            let Some(Op::Glyphs { glyphs, .. }) = document.pages[0].ops.first() else {
+                panic!("the line is drawn");
+            };
+            // Thousandths of an em at 100 points: tenths of a point.
+            glyphs.iter().map(|glyph| glyph.advance).sum::<f32>() / 10.0
+        };
+        let word_by_word = drawn(None);
+        let kerned = drawn(Some(vec!["kern".to_string()]));
+        let mut document = document();
+        document.set_font_size(100.0).unwrap();
+        let kern = parse_features(&["kern".to_string()]).unwrap();
+        let measured = document.width_of_string("T A", 0.0, 100.0, &kern).unwrap();
+        let unkerned = document.width_of_string("T A", 0.0, 100.0, &[]).unwrap();
+        assert!(
+            kerned < word_by_word - 1.0,
+            "T and A pull in around the space: {kerned} against {word_by_word}"
+        );
+        assert!(
+            (kerned - measured).abs() < 0.01,
+            "{kerned} drawn, {measured} measured"
+        );
+        assert!(
+            (word_by_word - unkerned).abs() < 0.01,
+            "{word_by_word} drawn, {unkerned} measured"
+        );
+    }
+
     #[test]
     fn every_baseline_puts_the_text_where_pdfkit_puts_it() {
         let baselines = [
