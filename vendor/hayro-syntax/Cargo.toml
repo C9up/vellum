@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "hayro-syntax"
-version = "0.9.0"
+version = "0.10.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -39,6 +39,7 @@ images = [
     "dep:hayro-jpeg2000",
 ]
 std = [
+    "hayro-ccitt?/std",
     "hayro-jbig2?/std",
     "hayro-jpeg2000?/std",
     "dep:rustc-hash",
@@ -46,7 +47,7 @@ std = [
 ]
 unsafe = [
     "std",
-    "dep:flate2",
+    "dep:zlib-rs",
     "dep:memchr",
     "hayro-jbig2?/simd",
     "hayro-jpeg2000?/simd",
@@ -62,23 +63,18 @@ path = "src/lib.rs"
 name = "iterate"
 path = "examples/iterate.rs"
 
-[dependencies.flate2]
-version = "1"
-features = ["zlib-rs"]
-optional = true
-
 [dependencies.hayro-ccitt]
-version = "0.5.0"
+version = "0.6.0"
 optional = true
 default-features = false
 
 [dependencies.hayro-jbig2]
-version = "0.4.0"
+version = "0.5.0"
 optional = true
 default-features = false
 
 [dependencies.hayro-jpeg2000]
-version = "0.5.0"
+version = "0.6.0"
 optional = true
 default-features = false
 
@@ -88,12 +84,23 @@ features = ["alloc"]
 optional = true
 default-features = false
 
+[dependencies.miniz_oxide]
+version = "0.8"
+features = ["with-alloc"]
+default-features = false
+
 [dependencies.rustc-hash]
 version = "2"
 optional = true
 
 [dependencies.smallvec]
 version = "1"
+
+[dependencies.zlib-rs]
+version = "0.6.8"
+features = ["rust-allocator"]
+optional = true
+default-features = false
 
 [dependencies.zune-jpeg]
 version = "0.5"

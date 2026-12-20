@@ -145,6 +145,8 @@ impl<'a> Device<'a> for TextCollector {
         _opacity: f32,
         _mask: Option<SoftMask<'a>>,
         _blend_mode: BlendMode,
+        _isolated: bool,
+        _knockout: bool,
     ) {
     }
     fn draw_image(&mut self, _image: Image<'a, '_>, _props: ImageDrawProps<'a>) {}

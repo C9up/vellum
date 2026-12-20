@@ -102,7 +102,7 @@ describe("vellum > documents nested to overflow the stack", {
 		await expectRefusedAsTooDeep(
 			pdf,
 			"content",
-			"the document nests calculator procedures more than 64 levels deep",
+			"the document nests calculator procedures more than 256 levels deep",
 		);
 	});
 

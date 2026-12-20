@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "hayro-interpret"
-version = "0.9.0"
+version = "0.10.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 build = false
 autolib = false
@@ -51,15 +51,19 @@ path = "examples/extract_images.rs"
 version = "2.10"
 
 [dependencies.hayro-cmap]
-version = "0.1.1"
+version = "0.1.2"
 default-features = false
 
 [dependencies.hayro-font]
-version = "0.5.0"
+version = "0.6.0"
+default-features = false
+
+[dependencies.hayro-postscript]
+version = "0.2.0"
 default-features = false
 
 [dependencies.hayro-syntax]
-version = "0.9.0"
+version = "0.10.0"
 features = [
     "std",
     "images",

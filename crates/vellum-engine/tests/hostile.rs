@@ -89,8 +89,8 @@ fn deep_array_in_content() -> Vec<u8> {
 }
 
 const OBJECTS: &str = "arrays or dictionaries more than 512 levels deep";
-const CHAINS: &str = "colour spaces or functions more than 64 levels deep";
-const PROCEDURES: &str = "calculator procedures more than 64 levels deep";
+const CHAINS: &str = "colour spaces or functions more than 32 levels deep";
+const PROCEDURES: &str = "calculator procedures more than 256 levels deep";
 
 /// Where a document nests too deep.
 #[derive(Clone, Copy)]

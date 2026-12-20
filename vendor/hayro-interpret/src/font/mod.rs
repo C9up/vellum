@@ -14,11 +14,11 @@ use std::ops::Deref;
 
 mod type3;
 
+pub(crate) use hayro_font::{CharCode, Font, FontCache, FontGlyph, UNITS_PER_EM};
 pub use hayro_font::{
     FallbackFontQuery, FontData, FontQuery, FontStretch, GlyphId, GlyphIdentifier, HintingCache,
     OutlineFontData, OutlineGlyph, StandardFont,
 };
-pub(crate) use hayro_font::{Font, FontCache, FontGlyph, UNITS_PER_EM};
 
 /// A glyph that can be drawn.
 pub enum Glyph<'a> {
@@ -29,29 +29,7 @@ pub enum Glyph<'a> {
 }
 
 impl Glyph<'_> {
-    /// Returns the Unicode code point for this glyph, if available.
-    ///
-    /// This method attempts to determine the Unicode character that this glyph
-    /// represents. The exact fallback chain depends on the font type:
-    ///
-    /// **For Outline Fonts (Type1, TrueType, CFF):**
-    /// 1. `ToUnicode` cmap
-    /// 2. Glyph name → Unicode (via Adobe Glyph List)
-    /// 3. Unicode naming conventions (e.g., "uni0041", "u0041")
-    ///
-    /// **For CID Fonts (Type0):**
-    /// 1. `ToUnicode` cmap
-    ///
-    ///
-    /// **For Type3 Fonts:**
-    /// 1. `ToUnicode` cmap
-    /// 2. Glyph name → Unicode (via Adobe Glyph List)
-    /// 3. Unicode naming conventions (e.g., "uni0041", "u0041")
-    ///
-    /// Returns `None` if the Unicode value could not be determined.
-    ///
-    /// Please note that this method is still somewhat experimental and might
-    /// not work reliably in all cases.
+    /// Return the Unicode text of the glyph, if it can be determined.
     pub fn as_unicode(&self) -> Option<BfString> {
         match self {
             Glyph::Outline(g) => g.as_unicode(),
@@ -59,9 +37,7 @@ impl Glyph<'_> {
         }
     }
 
-    /// Return the character code that selected this glyph.
-    ///
-    /// For composite fonts, this is the code read with the font's `CMap`, not the CID.
+    /// Return the character code (not the CID) that selected this glyph.
     pub fn char_code(&self) -> u32 {
         match self {
             Glyph::Outline(g) => g.char_code(),
@@ -114,6 +90,7 @@ impl<'run, 'a> GlyphRun<'run, 'a> {
 pub struct Type3Glyph<'a> {
     pub(crate) glyph: hayro_font::Type3Glyph<'a>,
     pub(crate) state: State<'a>,
+    pub(crate) stroke_paint: Paint<'a>,
     pub(crate) bbox: Rect,
     pub(crate) parent_resources: Resources<'a>,
     pub(crate) cache: InterpreterCache<'a>,
@@ -122,7 +99,6 @@ pub struct Type3Glyph<'a> {
     pub(crate) nesting_depth: u32,
 }
 
-/// A glyph defined by PDF drawing instructions.
 impl<'a> Type3Glyph<'a> {
     /// Draw the type3 glyph to the given device.
     pub fn interpret(
@@ -135,9 +111,7 @@ impl<'a> Type3Glyph<'a> {
         type3::render_glyph(self, transform, glyph_transform, paint, device);
     }
 
-    /// Returns the Unicode code point for this glyph, if available.
-    ///
-    /// See [`Glyph::as_unicode`] for details on the fallback chain used.
+    /// Return the Unicode text of the glyph, if it can be determined.
     pub fn as_unicode(&self) -> Option<BfString> {
         self.glyph.as_unicode()
     }
@@ -147,10 +121,7 @@ impl<'a> Type3Glyph<'a> {
         self.glyph.char_code()
     }
 
-    /// Get the advance width for this glyph.
-    ///
-    /// The advance width is how far to move horizontally after drawing
-    /// this glyph before drawing the next one.
+    /// Return the advance width of the glyph.
     pub fn advance_width(&self) -> Option<f32> {
         Some(self.glyph.advance_width())
     }
@@ -158,29 +129,34 @@ impl<'a> Type3Glyph<'a> {
 
 impl CacheKey for Type3Glyph<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(&(self.glyph.cache_key(), self.bbox.cache_key()))
+        hash128(&(
+            self.glyph.cache_key(),
+            self.bbox.cache_key(),
+            self.stroke_paint.cache_key(),
+        ))
     }
 }
 
 impl CacheKey for GlyphIdentifier {
     fn cache_key(&self) -> u128 {
-        Self::cache_key(self)
+        self.glyph_key()
     }
 }
 
 pub(crate) fn get_glyph<'a>(
     font: &Font<'a>,
     glyph: GlyphId,
-    char_code: u32,
+    char_code: CharCode,
     ctx: &mut Context<'a>,
     resources: &Resources<'a>,
 ) -> Glyph<'a> {
     match font.glyph(glyph, char_code) {
         FontGlyph::Outline(outline) => Glyph::Outline(outline),
         FontGlyph::Type3(glyph) => {
-            let nesting_depth = ctx.nesting_depth() + 1;
+            let nesting_depth = ctx.nesting_depth().saturating_add(1);
 
             Glyph::Type3(Box::new(Type3Glyph {
+                stroke_paint: ctx.get_paint(true),
                 glyph,
                 state: ctx.snapshot(),
                 bbox: ctx.bbox(),
