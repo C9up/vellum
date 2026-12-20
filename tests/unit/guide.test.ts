@@ -227,6 +227,15 @@ describe("guide: generating documents", () => {
 		});
 		doc.rect(72, 300, 220, 60).fill(stripes);
 		doc.circle(400, 330, 30).strokeColor(stripes).lineWidth(8).stroke();
+
+		const hatch = doc.pattern([0, 0, 8, 8], 8, 8, (tile) => {
+			tile.moveTo(0, 8).lineTo(8, 0).stroke();
+		});
+		doc.rect(72, 400, 100, 60).fill([hatch, "red"]);
+		doc
+			.rect(200, 400, 100, 60)
+			.fillColor([hatch, [0, 64, 133]])
+			.fill();
 		doc.end();
 
 		const png = decodePng(await vellum.render(await read(bytes), { page: 1 }));
@@ -234,6 +243,16 @@ describe("guide: generating documents", () => {
 		expect(png.at(80, 305)[0]).toBeLessThan(30);
 		expect(png.at(100, 305)[0]).toBeLessThan(30);
 		expect(png.at(80, 316)[0]).toBeGreaterThan(240);
+		// The black hatching, drawn in the colour each use gives it.
+		const along = (from: number) =>
+			Array.from({ length: 16 }, (_, step) => png.at(from + step, 430));
+		expect(along(100).some(([r, g, b]) => r > 200 && g < 90 && b < 90)).toBe(
+			true,
+		);
+		expect(along(240).some(([r, , b]) => b > 90 && r < 60)).toBe(true);
+		expect(along(100).some(([r, g, b]) => r < 60 && g < 60 && b < 60)).toBe(
+			false,
+		);
 	});
 
 	it("tables", async () => {

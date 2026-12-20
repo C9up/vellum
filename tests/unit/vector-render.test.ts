@@ -583,6 +583,32 @@ describe("vector render — pattern", () => {
 		]);
 	});
 
+	it("is painted uncoloured as pdfkit's [pattern, colour]", async () => {
+		const doc = page();
+		const pattern = doc.pattern([0, 0, 20, 20], 40, 30, (tile) => {
+			// Two colours in the tile: used uncoloured, both take the one given.
+			tile.rect(0, 0, 20, 10).fill("red");
+			tile.rect(0, 10, 20, 10).fill("green");
+		});
+		doc.rect(0, 0, 200, 90).fill([pattern, "blue"]);
+		doc
+			.rect(0, 90, 200, 50)
+			.fillColor([pattern, [0, 0, 255]])
+			.fill();
+		doc.rect(0, 150, 200, 50).fill(pattern);
+		expect(() => doc.fillColor([pattern, "not a colour"])).toThrow(
+			/is not a colour/,
+		);
+		expectPixels(await pixels(doc), [
+			[10, 5, BLUE, "what was red"],
+			[10, 15, BLUE, "what was green"],
+			[50, 35, BLUE, "every copy"],
+			[30, 5, WHITE, "the gap stays empty"],
+			[10, 95, BLUE, "set with fillColor, as an RGB array"],
+			[10, 155, RED, "alone, the tile keeps its colours"],
+		]);
+	});
+
 	it("strokes with a pattern", async () => {
 		const doc = page();
 		const pattern = squares(doc);

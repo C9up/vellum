@@ -449,8 +449,9 @@ export class PdfRadialGradient extends PdfGradient {
 
 /**
  * A tiling pattern, made with `pattern()` and painted with `fill(pattern)`,
- * `fillColor(pattern)` or `strokeColor(pattern)`, as a gradient is. It is
- * repeated in the user space it is painted in.
+ * `fillColor(pattern)` or `strokeColor(pattern)`, as a gradient is, or
+ * uncoloured as `[pattern, colour]`. It is repeated in the user space it is
+ * painted in.
  */
 export class PdfPattern {
 	/** The engine's handle. */
@@ -559,8 +560,16 @@ export interface ImageOptions {
 	ignoreOrientation?: boolean;
 }
 
-/** A colour, a gradient, or a pattern. */
-export type Colour = ColourValue | PdfGradient | PdfPattern;
+/**
+ * A colour, a gradient, or a pattern: alone, in its own colours, or as
+ * pdfkit's uncoloured `[pattern, colour]`, every path of its tile in that
+ * colour.
+ */
+export type Colour =
+	| ColourValue
+	| PdfGradient
+	| PdfPattern
+	| readonly [PdfPattern, ColourValue];
 
 export type FillRule = "even-odd" | "evenodd" | "non-zero" | "nonzero";
 
@@ -568,6 +577,12 @@ const FILL_RULE = /^(even-?odd|non-?zero)$/;
 
 function isFillRule(value: unknown): value is FillRule {
 	return typeof value === "string" && FILL_RULE.test(value);
+}
+
+function isUncolouredPattern(
+	colour: Colour,
+): colour is readonly [PdfPattern, ColourValue] {
+	return Array.isArray(colour) && colour[0] instanceof PdfPattern;
 }
 
 export interface OutlineOptions {
@@ -1548,6 +1563,14 @@ export class PdfDocument extends Readable {
 	fillColor(colour: Colour, opacity?: number): this {
 		const paint = this.#paintInput(colour);
 		compose(() => this.#native.setFillPaint(paint));
+		if (isUncolouredPattern(colour)) {
+			const [pattern, tint] = colour;
+			return {
+				kind: "pattern",
+				handle: pattern.handle,
+				values: plainColour(tint).values,
+			};
+		}
 		if (opacity !== undefined) this.fillOpacity(opacity);
 		return this;
 	}
@@ -1625,8 +1648,10 @@ export class PdfDocument extends Readable {
 	 * clip, that is given back after. Coordinates are those of the user
 	 * space the pattern is painted in, the page's top-left origin included.
 	 *
-	 * pdfkit takes a string of raw operators, and an uncoloured pattern as
-	 * `[pattern, colour]`; here the tile is drawn in its own colours.
+	 * Painted alone, the tile keeps its own colours; painted as
+	 * `[pattern, colour]`, as pdfkit's uncoloured patterns are, every path of
+	 * it takes that colour. pdfkit takes a string of raw operators instead of
+	 * a drawing function.
 	 */
 	pattern(
 		bBox: readonly [number, number, number, number],

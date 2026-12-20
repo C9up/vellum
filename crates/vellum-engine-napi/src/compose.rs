@@ -1551,7 +1551,16 @@ fn paint(input: PaintInput) -> Result<Paint> {
     match (input.kind.as_str(), input.handle) {
         ("spot", Some(handle)) => Ok(Paint::Spot(handle as usize)),
         ("gradient", Some(handle)) => Ok(Paint::Gradient(handle as usize)),
-        ("pattern", Some(handle)) => Ok(Paint::Pattern(handle as usize)),
+        // Used uncoloured, as pdfkit's `[pattern, colour]`: the colour's
+        // values, three for RGB, four for CMYK.
+        ("pattern", Some(handle)) => {
+            let tint = match input.values {
+                Some(values) if values.len() == 4 => Some(colour("cmyk", &values)?),
+                Some(values) => Some(colour("rgb", &values)?),
+                None => None,
+            };
+            Ok(Paint::Pattern(handle as usize, tint))
+        }
         (kind, _) => colour(kind, &input.values.unwrap_or_default()).map(Paint::Colour),
     }
 }

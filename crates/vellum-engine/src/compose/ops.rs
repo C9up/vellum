@@ -110,13 +110,38 @@ impl Op {
 
 /// The paint krilla takes. A tiling pattern is drawn into a stream of its
 /// own: one tile `x_step` by `y_step`, starting at the box's corner, with
-/// the drawing again for each neighbouring copy that reaches into it.
+/// the drawing again for each neighbouring copy that reaches into it. Used
+/// uncoloured, every path of the tile is painted in the colour given, as a
+/// reader paints a PDF uncoloured pattern.
 fn paint(surface: &mut Surface, paint: Paint, resources: &Resources<'_>) -> krilla::paint::Paint {
-    let Paint::Pattern(index) = paint else {
+    let Paint::Pattern(index, tint) = paint else {
         return resources.paints.krilla(paint);
     };
     let Some(pattern) = resources.paints.patterns.get(index) else {
         return resources.paints.krilla(Paint::BLACK);
+    };
+    let tinted: Vec<Op>;
+    let ops = match tint {
+        None => &pattern.ops,
+        Some(colour) => {
+            tinted = pattern
+                .ops
+                .iter()
+                .cloned()
+                .map(|mut op| {
+                    if let Op::Path { fill, stroke, .. } = &mut op {
+                        if let Some(fill) = fill {
+                            fill.paint = Paint::Colour(colour);
+                        }
+                        if let Some(stroke) = stroke {
+                            stroke.paint = Paint::Colour(colour);
+                        }
+                    }
+                    op
+                })
+                .collect();
+            &tinted
+        }
     };
     let (x0, y0, x1, y1) = pattern.bbox;
     let ((first_x, _), (first_y, _)) = pattern.reach();
@@ -143,7 +168,7 @@ fn paint(surface: &mut Surface, paint: Paint, resources: &Resources<'_>) -> kril
                 ]) {
                     tile.push_clip_path(&clip, &FillRule::NonZero);
                 }
-                replay(&mut tile, &pattern.ops, resources, &[], &[]);
+                replay(&mut tile, ops, resources, &[], &[]);
                 tile.pop();
                 tile.pop();
             }

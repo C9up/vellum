@@ -147,7 +147,9 @@ impl Composer {
             Paint::Gradient(index) => index < self.paints.gradients.len(),
             // A pattern cannot be drawn with a pattern: only one that is
             // finished, and not from inside another.
-            Paint::Pattern(index) => index < self.paints.patterns.len() && self.recording.is_none(),
+            Paint::Pattern(index, _) => {
+                index < self.paints.patterns.len() && self.recording.is_none()
+            }
         };
         if known {
             Ok(())
@@ -538,7 +540,7 @@ mod tests {
         let pattern = tiled(&mut document, (0.0, 0.0, 20.0, 20.0), (40.0, 30.0));
         // What was painted in the tile does not leak out of it.
         assert_eq!(document.state.fill, Paint::BLACK);
-        document.set_fill(Paint::Pattern(pattern)).unwrap();
+        document.set_fill(Paint::Pattern(pattern, None)).unwrap();
         document
             .paint_path(
                 &rect(0.0, 0.0, 200.0, 200.0),
@@ -560,7 +562,7 @@ mod tests {
         let mut document = document();
         // Each copy is 20 wide, every 10: they run into one another.
         let pattern = tiled(&mut document, (0.0, 0.0, 20.0, 20.0), (10.0, 40.0));
-        document.set_fill(Paint::Pattern(pattern)).unwrap();
+        document.set_fill(Paint::Pattern(pattern, None)).unwrap();
         document
             .paint_path(
                 &rect(0.0, 0.0, 200.0, 200.0),
@@ -572,6 +574,38 @@ mod tests {
         assert!(is(at(&pixmap, 5, 10), 255, 0, 0));
         assert!(is(at(&pixmap, 95, 10), 255, 0, 0), "no gap along x");
         assert!(is(at(&pixmap, 95, 30), 255, 255, 255), "the gap in y");
+    }
+
+    #[test]
+    fn an_uncoloured_pattern_is_painted_in_the_colour_it_is_used_with() {
+        let mut document = document();
+        let pattern = tiled(&mut document, (0.0, 0.0, 20.0, 20.0), (40.0, 30.0));
+        let blue = Some(Colour::Rgb(0, 0, 255));
+        document.set_fill(Paint::Pattern(pattern, blue)).unwrap();
+        document
+            .paint_path(
+                &rect(0.0, 0.0, 100.0, 100.0),
+                Some(FillRule::NonZero),
+                false,
+            )
+            .unwrap();
+        // The same tile, used in its own colours, further down.
+        document.set_fill(Paint::Pattern(pattern, None)).unwrap();
+        document
+            .paint_path(
+                &rect(0.0, 120.0, 100.0, 80.0),
+                Some(FillRule::NonZero),
+                false,
+            )
+            .unwrap();
+        let pixmap = pixels(&mut document);
+        assert!(is(at(&pixmap, 10, 10), 0, 0, 255), "the copy, in blue");
+        assert!(is(at(&pixmap, 50, 40), 0, 0, 255), "every copy");
+        assert!(
+            is(at(&pixmap, 30, 10), 255, 255, 255),
+            "the gap stays empty"
+        );
+        assert!(is(at(&pixmap, 10, 130), 255, 0, 0), "its own red elsewhere");
     }
 
     #[test]
@@ -602,7 +636,7 @@ mod tests {
                 "{bbox:?} {x} {y}"
             );
         }
-        assert!(document.set_fill(Paint::Pattern(0)).is_err());
+        assert!(document.set_fill(Paint::Pattern(0, None)).is_err());
     }
 
     #[test]

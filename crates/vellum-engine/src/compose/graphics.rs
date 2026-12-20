@@ -110,8 +110,9 @@ pub enum Paint {
     Spot(usize),
     /// A gradient, by its index in the document.
     Gradient(usize),
-    /// A tiling pattern, by its index in the document.
-    Pattern(usize),
+    /// A tiling pattern, by its index in the document, drawn in its own
+    /// colours or, used uncoloured, all in the colour given.
+    Pattern(usize, Option<Colour>),
 }
 
 impl Paint {
@@ -334,7 +335,7 @@ impl PaintBook {
                 None => Colour::Rgb(0, 0, 0).krilla().into(),
             },
             // A pattern needs the surface it is drawn on: see `ops`.
-            Paint::Pattern(_) => Colour::Rgb(0, 0, 0).krilla().into(),
+            Paint::Pattern(..) => Colour::Rgb(0, 0, 0).krilla().into(),
         }
     }
 }
