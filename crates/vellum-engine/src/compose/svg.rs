@@ -21,6 +21,10 @@ use super::{ComposeError, Composer};
 /// Larger than any drawing a document has a use for: the markup given, and
 /// the markup a gzip SVG inflates to.
 pub const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
+/// Elements inside one another. A logo nests a dozen deep; usvg, the drawing
+/// and the tree's drop each recurse once per level, and 800 levels already
+/// overflowed a 2 MiB stack in a debug build.
+pub const MAX_SVG_DEPTH: usize = 256;
 /// Drawings in one document.
 pub const MAX_SVGS: usize = 10_000;
 
@@ -162,7 +166,29 @@ impl Composer {
         let markup = markup(bytes)?;
         let text = std::str::from_utf8(&markup)
             .map_err(|_| invalid("the SVG cannot be read: it is not UTF-8 text"))?;
-        let tree = Tree::from_str(text, &options)
+        // Parsed as usvg's `from_str` does, so that the nesting is known
+        // before anything recurses through it.
+        let xml = usvg::roxmltree::Document::parse_with_options(
+            text,
+            usvg::roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .map_err(|error| invalid(format!("the SVG cannot be read: {error}")))?;
+        let mut depths = vec![0usize; xml.descendants().count()];
+        for node in xml.descendants() {
+            let depth = node
+                .parent()
+                .map_or(0, |parent| depths[parent.id().get_usize()] + 1);
+            depths[node.id().get_usize()] = depth;
+            if depth > MAX_SVG_DEPTH {
+                return Err(invalid(format!(
+                    "the SVG nests elements more than {MAX_SVG_DEPTH} deep"
+                )));
+            }
+        }
+        let tree = Tree::from_xmltree(&xml, &options)
             .map_err(|error| invalid(format!("the SVG cannot be read: {error}")))?;
         // A filter is drawn as pixels, four to a point and up to 5000 a side,
         // and some cost every pixel times their reach: one feMorphology of
@@ -385,6 +411,61 @@ mod tests {
         assert!(document.svgs[handle].root().children().is_empty());
 
         assert!(document.load_svg(b"<html>not an svg</html>").is_err());
+    }
+
+    /// Entities are bounded and an external one is never loaded: the
+    /// expansion bomb is refused, and `SYSTEM` names nothing the parser reads.
+    #[test]
+    fn entities_are_bounded_and_never_external() {
+        let mut entities = String::from(r#"<!ENTITY a0 "ha">"#);
+        for level in 1..=10 {
+            entities.push_str(&format!(
+                r#"<!ENTITY a{level} "{}">"#,
+                format!("&a{};", level - 1).repeat(10)
+            ));
+        }
+        let bomb = format!(
+            r#"<!DOCTYPE svg [{entities}]><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><desc>&a10;</desc></svg>"#
+        );
+        let error = document().load_svg(bomb.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "INVALID_SVG");
+
+        let external = br#"<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/hostname">]><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="&x;"/></svg>"#;
+        let error = document().load_svg(external).unwrap_err();
+        assert_eq!(error.code, "INVALID_SVG");
+    }
+
+    /// Nesting is bounded: what is admitted is drawn, and the rest refused
+    /// before it can overflow a thread's stack (2 MiB here).
+    #[test]
+    fn deep_nesting_is_bounded_before_it_can_overflow_the_stack() {
+        let nested = |depth: usize| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}<rect width="10" height="10"/>{}</svg>"#,
+                r#"<g opacity="0.9">"#.repeat(depth),
+                "</g>".repeat(depth)
+            )
+        };
+        // A real drawing's depth is drawn.
+        let mut document = document();
+        let (handle, _, _) = document.load_svg(nested(100).as_bytes()).unwrap();
+        document.draw_svg(handle, 0.0, 0.0, 10.0, 10.0).unwrap();
+        document.end().unwrap();
+        // Past the bound it is refused before anything recurses through it.
+        for depth in [1000, 5000, 100_000] {
+            let error = document.load_svg(nested(depth).as_bytes()).unwrap_err();
+            assert_eq!(error.code, "INVALID_SVG");
+        }
+    }
+
+    /// A network reference is dropped like a file: the resolver has no path
+    /// to a socket (the crate holds no HTTP client at all).
+    #[test]
+    fn a_network_reference_is_dropped() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image href="http://127.0.0.1:9/a.png" width="10" height="10"/><image xlink:href="https://example.invalid/b.svg" width="10" height="10"/></svg>"#;
+        let mut document = document();
+        let (handle, _, _) = document.load_svg(svg).unwrap();
+        assert!(document.svgs[handle].root().children().is_empty());
     }
 
     fn base64_encode(bytes: &[u8]) -> String {

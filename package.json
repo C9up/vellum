@@ -66,6 +66,7 @@
     "@c9up/ream": "^0.2.28",
     "@types/node": "^22.20.1",
     "@vitest/coverage-v8": "4.1.12",
+    "jsqr": "^1.4.0",
     "typescript": "^6.0.3",
     "vitest": "4.1.12"
   },
