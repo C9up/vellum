@@ -1170,15 +1170,13 @@ export class PdfDocument extends Readable {
 					} else {
 						const wrapperBody = this.struct(bodyType);
 						wrapperBody.add(nested);
-						(lists[lists.length - 1] as PdfStructureElement).add(
-							this.struct(itemType).add(wrapperBody),
-						);
+						lists.at(-1)?.add(this.struct(itemType).add(wrapperBody));
 					}
 					lists.push(nested);
 				}
 				bodies.length = level;
 				bodies[level - 1] = bodyElement;
-				(lists[level - 1] as PdfStructureElement).add(entry);
+				lists[level - 1]?.add(entry);
 				if (this.#native.getOpenMark() !== null) this.endMarkedContent();
 			}
 		}
