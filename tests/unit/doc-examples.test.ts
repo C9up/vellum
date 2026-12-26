@@ -6,7 +6,7 @@
  * Convention. A block is a fragment written for a reader, so it is run with
  * what the page leaves open:
  *
- * - `import { x } from '@c9up/vellum'` (and `.../services/main`, `#start/env`,
+ * - `import { x } from '@c9up/vellum'` (and `.../services/main`, `#start/env.js`,
  *   `node:*`) binds the names from the modules the test maps them to.
  * - `export default defineConfig({...})` is the application's config file. The
  *   block boots a `Vellum` from it, as the provider does, and the rest of the
@@ -78,7 +78,7 @@ const MODULES = new Map<string, unknown>([
 	["@c9up/vellum/services/main", servicesMain],
 	// The application's env reader, with the one method the docs use.
 	[
-		"#start/env",
+		"#start/env.js",
 		{
 			default: {
 				get: (name: string, fallback: string) => process.env[name] ?? fallback,

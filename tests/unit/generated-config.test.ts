@@ -116,7 +116,7 @@ describe("vellum > the config `ream configure` generates", () => {
 		// `#start/env` belongs to the application, so it stands in for one that
 		// returns what a real one returns: a string.
 		const source = (await generated()).replace(
-			"import env from '#start/env'",
+			"import env from '#start/env.js'",
 			"const env = { get: (_k: string, d: string): string => d }",
 		);
 		expect(typecheck(source)).toBe("");

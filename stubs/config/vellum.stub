@@ -2,7 +2,7 @@
 to: config/vellum.ts
 ---
 import { defineConfig } from '@c9up/vellum'
-import env from '#start/env'
+import env from '#start/env.js'
 
 export default defineConfig({
   // Defaults for every render. Any call can override them.
