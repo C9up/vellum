@@ -113,7 +113,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest,    suffix: linux-x64-gnu,   target: x86_64-unknown-linux-gnu,  test: true }
+          # Named, not `ubuntu-latest`: the image's glibc decides the oldest
+          # system the published binary loads on.
+          - { os: ubuntu-24.04,     suffix: linux-x64-gnu,   target: x86_64-unknown-linux-gnu,  test: true }
           - { os: ubuntu-24.04-arm, suffix: linux-arm64-gnu, target: aarch64-unknown-linux-gnu, test: true }
           - { os: macos-15,         suffix: darwin-x64,      target: x86_64-apple-darwin,       test: false }
           - { os: macos-15,         suffix: darwin-arm64,    target: aarch64-apple-darwin,      test: true }
@@ -159,6 +161,21 @@ jobs:
         run: pnpm build:napi
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}
+
+      - name: The Linux binary loads on Debian 12 (glibc 2.36)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The linker binds to the newest version of a symbol its glibc has, so
+          # a newer runner image silently raises what users need: 2.43 once
+          # shipped that way, and the package did not load on Debian 12.
+          artefact="index.${{ matrix.suffix }}.node"
+          newest=$(objdump -T "$artefact" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "needs ${newest:-no versioned glibc symbol}"
+          if [ -z "$newest" ] || [ "$(printf '%s\n' "$newest" GLIBC_2.36 | sort -V | tail -1)" != GLIBC_2.36 ]; then
+            echo "::error::$artefact needs $newest, over GLIBC_2.36"
+            exit 1
+          fi
 
       - name: Vitest (JSON reporter)
         if: matrix.test
