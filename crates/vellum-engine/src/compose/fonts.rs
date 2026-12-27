@@ -10,7 +10,8 @@ use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use rustybuzz::ttf_parser::name_id;
-use rustybuzz::{Face, Feature, UnicodeBuffer};
+use rustybuzz::{Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer};
+use self_cell::self_cell;
 
 use super::standard::StandardFace;
 use super::ComposeError;
@@ -41,8 +42,34 @@ pub struct Shaped {
     pub y_offset: f32,
 }
 
+self_cell! {
+    /// The parsed face beside the bytes it borrows from.
+    struct ParsedFont {
+        owner: Arc<Vec<u8>>,
+        #[covariant]
+        dependent: Face,
+    }
+}
+
+/// How many shaping plans a font keeps: a document uses a handful, one per
+/// script, direction and set of features.
+const KEPT_PLANS: usize = 16;
+
+/// What a shaping plan depends on, besides the face. The language is not in
+/// it: nothing here sets one.
+#[derive(PartialEq)]
+struct PlanKey {
+    direction: Direction,
+    /// `None` for text that belongs to no script: digits, punctuation.
+    script: Option<Script>,
+    features: Vec<Feature>,
+}
+
 pub struct LoadedFont {
-    data: Arc<Vec<u8>>,
+    /// Parsed once: reading the layout tables costs more than shaping a word.
+    parsed: ParsedFont,
+    /// The plans already prepared, oldest first.
+    plans: Mutex<VecDeque<(PlanKey, Arc<ShapePlan>)>>,
     index: u32,
     pub krilla: krilla::text::Font,
     pub vertical: Vertical,
@@ -208,8 +235,12 @@ impl LoadedFont {
         let data = Arc::new(bytes);
         let krilla = krilla::text::Font::new(data.clone().into(), index)
             .ok_or_else(|| invalid("the font cannot be embedded"))?;
+        let parsed = ParsedFont::try_new(data, |data| {
+            Face::from_slice(data, index).ok_or_else(|| invalid("the font cannot be read"))
+        })?;
         Ok(Self {
-            data,
+            parsed,
+            plans: Mutex::new(VecDeque::new()),
             index,
             krilla,
             vertical,
@@ -224,10 +255,42 @@ impl LoadedFont {
         self.standard.is_some()
     }
 
-    fn face(&self) -> Result<Face<'_>, ComposeError> {
-        // Parsed once already in `load`: this cannot fail on the same bytes,
-        // but a refusal is still an answer rather than a panic.
-        Face::from_slice(&self.data, self.index).ok_or_else(|| invalid("the font cannot be read"))
+    fn face(&self) -> &Face<'_> {
+        self.parsed.borrow_dependent()
+    }
+
+    /// The plan for text of this direction and script, prepared at its first
+    /// use.
+    fn plan(
+        &self,
+        direction: Direction,
+        script: Option<Script>,
+        features: &[Feature],
+    ) -> Arc<ShapePlan> {
+        let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = plans.iter().find(|(key, _)| {
+            key.direction == direction && key.script == script && key.features == features
+        });
+        if let Some((_, plan)) = kept {
+            return Arc::clone(plan);
+        }
+        let plan = Arc::new(ShapePlan::new(
+            self.face(),
+            direction,
+            script,
+            None,
+            features,
+        ));
+        if plans.len() == KEPT_PLANS {
+            plans.pop_front();
+        }
+        let key = PlanKey {
+            direction,
+            script,
+            features: features.to_vec(),
+        };
+        plans.push_back((key, Arc::clone(&plan)));
+        plan
     }
 
     pub fn line_height(&self, size: f32, include_gap: bool) -> f32 {
@@ -249,9 +312,9 @@ impl LoadedFont {
         if text.is_empty() {
             return Ok(Vec::new());
         }
-        let face = self.face()?;
+        let face = self.face();
         if let Some(standard) = self.standard.filter(|_| !rtl) {
-            if let Some(shaped) = standard_layout(&face, standard, text) {
+            if let Some(shaped) = standard_layout(face, standard, text) {
                 return Ok(shaped);
             }
         }
@@ -259,12 +322,15 @@ impl LoadedFont {
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(if rtl {
-            rustybuzz::Direction::RightToLeft
+        let direction = if rtl {
+            Direction::RightToLeft
         } else {
-            rustybuzz::Direction::LeftToRight
-        });
-        let shaped = rustybuzz::shape(&face, features, buffer);
+            Direction::LeftToRight
+        };
+        buffer.set_direction(direction);
+        let script = Some(buffer.script()).filter(|&script| script != rustybuzz::script::UNKNOWN);
+        let plan = self.plan(direction, script, features);
+        let shaped = rustybuzz::shape_with_plan(face, &plan, buffer);
         Ok(shaped
             .glyph_infos()
             .iter()
@@ -292,13 +358,14 @@ impl LoadedFont {
 
     /// The file's bytes, as an SVG's text needs them.
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.data
+        self.parsed.borrow_owner()
     }
 
     /// Same file, same face: loading it again would embed it twice.
     pub fn is_same(&self, other: &LoadedFont) -> bool {
         self.index == other.index
-            && (Arc::ptr_eq(&self.data, &other.data) || self.data == other.data)
+            && (Arc::ptr_eq(self.parsed.borrow_owner(), other.parsed.borrow_owner())
+                || self.bytes() == other.bytes())
     }
 }
 
@@ -371,6 +438,78 @@ pub fn parse_features(tags: &[String]) -> Result<Vec<Feature>, ComposeError> {
 pub(crate) mod tests {
     use super::*;
     use crate::compose::standard::standard;
+
+    /// What `shape` gave before the face and the plans were kept: both built
+    /// for the one call.
+    fn shaped_afresh(
+        font: &LoadedFont,
+        text: &str,
+        features: &[Feature],
+        rtl: bool,
+    ) -> Vec<Shaped> {
+        let face = Face::from_slice(font.bytes(), font.index).unwrap();
+        let scale = 1000.0 / face.units_per_em() as f32;
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        buffer.set_direction(if rtl {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        });
+        let shaped = rustybuzz::shape(&face, features, buffer);
+        shaped
+            .glyph_infos()
+            .iter()
+            .zip(shaped.glyph_positions())
+            .map(|(info, position)| Shaped {
+                glyph: info.glyph_id,
+                cluster: info.cluster as usize,
+                advance: position.x_advance as f32 * scale,
+                x_offset: position.x_offset as f32 * scale,
+                y_offset: position.y_offset as f32 * scale,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_kept_plan_shapes_as_a_fresh_one() {
+        let font = LoadedFont::load(liberation_sans(), None, None).unwrap();
+        let texts = [
+            "AVATAR fi ffl",
+            "12 345,60 %",
+            "Ελληνικά",
+            "Привет, мир",
+            "שלום 12",
+            "e\u{301}te\u{301} नमस्ते",
+            " ",
+            "Ω mixed текст שלום",
+        ];
+        // More sets than a font keeps plans for: the first are prepared again.
+        let sets: Vec<Vec<Feature>> = ["liga", "kern", "smcp", "tnum", "onum"]
+            .iter()
+            .map(|tag| parse_features(&[(*tag).to_string()]).unwrap())
+            .chain([Vec::new(), vec![Feature::new(ttf_tag(b"kern"), 0, ..)]])
+            .collect();
+        for _ in 0..2 {
+            for features in &sets {
+                for rtl in [false, true] {
+                    for text in texts {
+                        assert_eq!(
+                            font.shape(text, features, rtl).unwrap(),
+                            shaped_afresh(&font, text, features, rtl),
+                            "{text:?} {features:?} rtl={rtl}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(font.plans.lock().unwrap().len(), KEPT_PLANS);
+    }
+
+    fn ttf_tag(tag: &[u8; 4]) -> rustybuzz::ttf_parser::Tag {
+        rustybuzz::ttf_parser::Tag::from_bytes(tag)
+    }
 
     pub fn liberation_sans() -> Vec<u8> {
         std::fs::read(concat!(

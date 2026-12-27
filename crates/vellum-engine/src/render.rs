@@ -7,8 +7,11 @@
 use hayro::hayro_interpret::hayro_syntax::Pdf;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
+use hayro::vello_cpu::peniko::ImageAlphaType;
+use hayro::vello_cpu::Pixels;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 
 use crate::reader::{metered, on_reader_thread, ReadLimits, Totals};
@@ -432,9 +435,44 @@ fn encode(raster: &Raster, options: &RenderOptions) -> Result<Vec<u8>, String> {
 fn encode_png(raster: &Raster) -> Result<Vec<u8>, String> {
     let mut pixmap = hayro::vello_cpu::Pixmap::new(raster.width, raster.height);
     pixmap.data_mut().copy_from_slice(&raster.pixels);
-    pixmap
-        .into_png()
-        .map_err(|error| format!("cannot encode PNG: {error}"))
+    let (samples, channels, colour) = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
+        Pixels::Rgb8(samples) => (samples, 3, ExtendedColorType::Rgb8),
+        Pixels::Rgba8(samples) => (samples, 4, ExtendedColorType::Rgba8),
+    };
+
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, PNG_LEVEL, png_filter(&samples, channels))
+        .write_image(
+            &samples,
+            u32::from(raster.width),
+            u32::from(raster.height),
+            colour,
+        )
+        .map_err(|error| format!("cannot encode PNG: {error}"))?;
+    Ok(out)
+}
+
+/// The level past which a page takes longer to compress without getting
+/// smaller.
+const PNG_LEVEL: CompressionType = CompressionType::Level(5);
+
+/// How the rows of a page are prepared for the compressor.
+///
+/// Filtering rewrites each sample as a difference with its neighbours. That is
+/// what a photograph needs, and what a page of text does not: its flat
+/// background already repeats, and filtering breaks the repetition of its
+/// glyphs. A page is text or drawing when most pixels are the one before.
+fn png_filter(samples: &[u8], channels: usize) -> FilterType {
+    let repeated = samples
+        .chunks_exact(channels)
+        .zip(samples.chunks_exact(channels).skip(1))
+        .filter(|(pixel, next)| pixel == next)
+        .count();
+    if repeated > samples.len() / channels / 2 {
+        FilterType::NoFilter
+    } else {
+        FilterType::Adaptive
+    }
 }
 
 fn encode_jpeg(raster: &Raster, quality: u8) -> Result<Vec<u8>, String> {
@@ -485,6 +523,19 @@ mod tests {
         let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
         (width, height)
+    }
+
+    #[test]
+    fn a_page_of_text_is_not_filtered_and_a_photograph_is() {
+        let page: Vec<u8> = (0..300 * 300)
+            .flat_map(|i| [if i % 9 == 0 { 0 } else { 255 }; 3])
+            .collect();
+        assert_eq!(png_filter(&page, 3), FilterType::NoFilter);
+        let photograph: Vec<u8> = (0..300 * 300_u32)
+            .flat_map(|i| [(i % 251) as u8, (i / 300) as u8, 9, 255])
+            .collect();
+        assert_eq!(png_filter(&photograph, 4), FilterType::Adaptive);
+        assert_eq!(png_filter(&[], 3), FilterType::Adaptive);
     }
 
     fn a4_document(pages: usize) -> Vec<u8> {
