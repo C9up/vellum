@@ -22,7 +22,8 @@
  *   Skips are kept to what needs something the repo does not hold.
  *
  * The docs live in their own repository, next to `packages/`, and are not in
- * vellum's CI checkout: when `docs/` is absent the whole suite is skipped.
+ * vellum's CI checkout: `vitest.config.ts` leaves this file out when `docs/`
+ * is absent.
  */
 
 import {

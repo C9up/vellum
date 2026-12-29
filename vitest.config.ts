@@ -1,10 +1,20 @@
+import { existsSync } from "node:fs";
 import { configDefaults, defineConfig } from "vitest/config";
+
+// The guide lives in the docs repository, next to `packages/`: a checkout of
+// this package alone (the CI) has no page to run. The suite is left out there
+// rather than skipped, because the CI reads a skipped test as a native binary
+// that did not load.
+const docs = new URL("../../docs/", import.meta.url);
+const withoutDocs = existsSync(docs)
+	? []
+	: ["tests/unit/doc-examples.test.ts"];
 
 export default defineConfig({
 	test: {
 		// An agent's git worktree under .claude/ holds a second copy of the
 		// suite, which the default pattern would run too.
-		exclude: [...configDefaults.exclude, ".claude/**"],
+		exclude: [...configDefaults.exclude, ".claude/**", ...withoutDocs],
 		coverage: {
 			provider: "v8",
 			include: ["src/**"],

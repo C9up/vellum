@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { crc32, createDeflate, deflateSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
 import { errors, PdfDocument, toBytes, Vellum } from "../../src/index.js";
@@ -15,7 +16,8 @@ const WHITE: Colour = [255, 255, 255];
 
 const fixtures = new URL("../fixtures/images/", import.meta.url);
 const fixture = (name: string): Buffer => readFileSync(new URL(name, fixtures));
-const fixturePath = (name: string): string => new URL(name, fixtures).pathname;
+const fixturePath = (name: string): string =>
+	fileURLToPath(new URL(name, fixtures));
 
 function page(options: { compress?: boolean } = {}): PdfDocument {
 	return new PdfDocument({ size: [200, 200], margin: 0, ...options });
