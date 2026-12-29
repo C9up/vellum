@@ -134,7 +134,8 @@ describe("the Swiss QR-bill of the invoice, read back from the render", () => {
 		// The amount in the payload is the total due the invoice prints.
 		const text = (await vellum.extractTextAll(pdf)).join("\n");
 		expect(text.replace(/\s+/g, "")).toContain("3178,14");
-	});
+		// Rendering and reading the page back takes over 5 s on a CI runner.
+	}, 30_000);
 
 	it("is a 210 x 105 mm payment part at the foot of the A4 page, the code 46 x 46 mm", async () => {
 		const { pdf, image } = await render();
