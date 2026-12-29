@@ -24,8 +24,7 @@ import type { RevocationAnswer } from "./native.js";
 
 /** Who an application is willing to ask about revocation. */
 export type ResponderPolicy =
-	| ReadonlyArray<string>
-	| ((url: URL) => boolean | Promise<boolean>);
+	ReadonlyArray<string> | ((url: URL) => boolean | Promise<boolean>);
 
 /**
  * What asking a responder needs of an HTTP client: `HttpClient` from

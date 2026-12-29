@@ -570,10 +570,7 @@ export interface ImageOptions {
  * colour.
  */
 export type Colour =
-	| ColourValue
-	| PdfGradient
-	| PdfPattern
-	| readonly [PdfPattern, ColourValue];
+	ColourValue | PdfGradient | PdfPattern | readonly [PdfPattern, ColourValue];
 
 export type FillRule = "even-odd" | "evenodd" | "non-zero" | "nonzero";
 
